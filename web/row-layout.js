@@ -132,9 +132,20 @@ const domainWords = Object.freeze([
 ].sort((a,b) => b.length-a.length || a.localeCompare(b)));
 let cachedWordConstructor = null, cachedWordSegmenter = null;
 
-function domainRanges(text) {
+// The word segmenter can emit multiple pieces of one logistics term.
+// Only combine whole pieces, never a suffix or prefix of a neighbouring word.
+const compoundWords = Object.freeze([
+  '零部件','零配件','紧固件','易损件','收货','发货','退货','换货','验货','备货','进货','补货'
+]);
+
+// Some small dictionaries also split the neighbouring words into single
+// characters. Do not give the conflicting middle pair priority in that case.
+const adjacentWord = /^(?:回收|查收|验收|代收|签收|应收|开发|批发|货款|货物|货架|货品|货运)$/u;
+const modifier = /^(?:问题|关键|通用|专用|核心|重要|新型|主要|合格|故障|异常|损坏|备用|原有)$/u;
+
+function domainRanges(text, vocabulary = domainWords) {
   const result = [];
-  for (const word of domainWords) {
+  for (const word of vocabulary) {
     let offset = -1;
     while ((offset = text.indexOf(word,offset+1)) !== -1) result.push({start:offset,end:offset+word.length,kind:'domain'});
   }
@@ -233,6 +244,15 @@ function wordAtoms(text) {
     protect(owners[match.index],owners[match.index+match[0].length-1],'numeric');
   }
 
+  // Use the original UTF-16 host offsets and respect every existing protected
+  // range, including model codes, numerals and conservative fallback runs.
+  for (const {start,end} of domainRanges(text,compoundWords)) {
+    const first = upperBound(ends,start), after = lowerBound(starts,end);
+    if (starts[first] !== start || ends[after-1] !== end || !legal[first] || !legal[after]) continue;
+    if (adjacentWord.test(text.slice(start-1,start+1)) || adjacentWord.test(text.slice(end-1,end+1))) continue;
+    if (legal.slice(first+1,after).some(Boolean)) protect(first,after-1,'compound');
+  }
+
   const raw = [];
   for (let first=0;first<units.length;) {
     let end=first+1;
@@ -280,6 +300,15 @@ function rebalanceWholeWords(rows,fits,cap) {
     if (score < best.score || (score === best.score && Math.abs(cut-originalCut) < Math.abs(best.cut-originalCut))) {
       best = {cut,head,tail,score};
     }
+  }
+  // A short modifier can stay with the noun in a possessive phrase. This is
+  // only a layout preference, never a new indivisible span.
+  const [noun, particle] = best.tail;
+  if (countOf(best.head) < desiredHead && modifier.test(best.head.at(-1)?.text) &&
+      noun?.kinds.includes('compound') && noun.count >= 3 &&
+      /^[\p{Script=Han}]+$/u.test(noun.text) && particle?.text === '的') {
+    const head=best.head.slice(0,-1), tail=[best.head.at(-1),...best.tail];
+    if (countOf(head) >= 4 && fits(head) && fits(tail)) best={head,tail,cut:head.length};
   }
   return {...best,before:original,after:[countOf(best.head),countOf(best.tail)],
     borrowed:original[0]-countOf(best.head)};

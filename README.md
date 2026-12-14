@@ -93,6 +93,14 @@ certbot renew --cert-name jstp.joysundigitech.com --dry-run
 - 查看 `/api/speech/status` 中的 `lexicalPaintEnabled`。导出文件中 `server.latest_speech.follow_recovery.lexical_paint` 记录本次定位以来的修正窗口数、最后修正包序号、原位置、新位置和异常类型。逐包查看 `reading_progress` 和 `presentation.cursor`。内部 `presentation_projection.frame` 保留原有判断，便于核对。旧记录不会被改写。
 - 仅关闭 P3 时，在 `/etc/jstp/options.env` 中单独设置 `JOYSUN_LEXICAL_PAINT=0`，保留其他设置，保存录像后执行 `systemctl restart jstp` 并刷新页面。删除该项并重启可恢复默认行为。关闭父级展示功能也会关闭 P3。
 
+## P4 分行时保护复合词
+
+在浏览器分词后，只合并两端都是已有合法边界的词片段，例如“零部件”“收货”“发货”。遇到“回收货物”“代收货款”“查验货品”这类交叉组合，优先保留原有边界。已有数字、型号、段落和标点保护优先。缺少分词器时保留原来的保守降级方式。
+
+末两行平衡时，仅当首选字数因词界无法满足，且切点将常见修饰语与新补合的长名词分开、名词后接“的”，才在前行仍有至少四字、两行均符合字数和实测宽度时优先让修饰语随名词移到下一行。屏幕较窄时不强制整组搬动。此偏好不新增不可拆分的长词。原稿与语义对齐输入不变，实际换行位置可能影响提示行切换时间。
+
+P4 的直接回退基线为 P3 `8db4224a2efb958bf897d500786de8e25848743f`。
+
 ## 更新与回退
 
 更新前先保存全部录像，备份 `/var/lib/jstp/data`。备份 SQLite 数据库和媒体时应暂停写入，保留整个目录。获取新提交后检出已审核的版本，再重复安装。发布脚本要求检出目录无未提交文件。依赖按版本单独安装，服务只指向当前版本。
@@ -135,4 +143,5 @@ node tests/web_handoff.mjs
 node tests/web_workflow.mjs
 node tests/web_transport.mjs
 node tests/web_export.mjs
+node tests/web_word_layout.mjs
 ```
