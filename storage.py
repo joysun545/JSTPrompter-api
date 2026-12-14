@@ -1,4 +1,4 @@
-"""Script library and incremental recording storage for the single-operator studio."""
+"""Script library and incremental recording storage for one workspace."""
 import hashlib
 import os
 import shutil
@@ -37,7 +37,7 @@ def now():
 
 
 class Store:
-    def __init__(self, directory, example):
+    def __init__(self, directory, example, *, seed=None):
         self.root = Path(directory)
         self.videos = self.root / "videos"
         self.videos.mkdir(parents=True, exist_ok=True)
@@ -54,8 +54,8 @@ class Store:
                 CREATE TABLE IF NOT EXISTS chunks(video TEXT, idx INTEGER, hash TEXT, PRIMARY KEY(video,idx));
             """)
             if not db.execute("SELECT 1 FROM meta WHERE key='seeded'").fetchone():
-                db.execute("INSERT INTO scripts VALUES (?,?,?,?,1)",
-                           (uid(), "提词器试读", example, now()))
+                initial = seed or {"id": uid(), "title": "提词器试读", "body": example, "updated": now()}
+                db.execute("INSERT INTO scripts VALUES (:id,:title,:body,:updated,1)", initial)
                 db.execute("INSERT INTO meta VALUES ('seeded','1')")
 
     @contextmanager

@@ -1,4 +1,4 @@
-"""Loopback smoke tests for the authenticated proxy contract. No model download."""
+"""No-login guest tests via a trusted loopback proxy. No model download."""
 import http.client
 import json
 import secrets
@@ -17,8 +17,7 @@ class ServerTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         key = secrets.token_hex(32)
-        self.headers = {"Host": HOST, "X-Forwarded-Proto": "https",
-                        "X-JSTP-User": "tester", "X-JSTP-Key": key}
+        self.headers = {"Host": HOST, "X-Forwarded-Proto": "https", "X-JSTP-Key": key}
         self.origin = "https://" + HOST
         self.server = StudioServer(folder.name, key, port=0)
         self.addCleanup(self.server.server_close)
@@ -26,6 +25,16 @@ class ServerTests(unittest.TestCase):
         self.thread.start()
         self.addCleanup(self.thread.join)
         self.addCleanup(self.server.shutdown)
+        self.headers["Cookie"] = self.new_guest()
+
+    def new_guest(self):
+        self.request("/", headers={"Cookie": None})
+        cookie = self.response["Set-Cookie"]
+        self.assertTrue(cookie.startswith("__Host-jstp="))
+        for flag in ("Path=/", "Secure", "HttpOnly", "SameSite=Lax"):
+            self.assertIn(flag, cookie)
+        self.assertNotIn("Domain=", cookie)
+        return cookie.split(";")[0]
 
     def request(self, path, method="GET", data=None, *, headers=None, status=200):
         h = self.headers.copy()
@@ -50,6 +59,7 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(response.status, status, body[:300])
             self.assertEqual(response.headers["Cache-Control"], "no-store")
             self.assertNotIn(self.headers["X-JSTP-Key"].encode(), body)
+            self.assertIsNone(response.headers.get("WWW-Authenticate"))
             self.response = response.headers
             if body and self.response.get_content_type() == "application/json":
                 return json.loads(body)
@@ -59,7 +69,7 @@ class ServerTests(unittest.TestCase):
 
     def test_trusted_proxy_and_static_scope(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
-        self.assertEqual(self.request("/api/health"), {"app": IDENTITY, "version": VERSION})
+        self.assertEqual(self.request("/api/health"), {"app": IDENTITY, "version": VERSION, "access":"guest"})
         self.assertEqual(self.response["Referrer-Policy"], "same-origin")
         for field in self.headers:
             self.request("/api/scripts", headers={field: None}, status=403)
@@ -72,6 +82,26 @@ class ServerTests(unittest.TestCase):
         for path in ("/../server.py", "/%2e%2e/storage.py", "/.env", "/web/index.html",
                      "/%2e%2e%2fprivate.js", "/data/studio.sqlite3", "/api/overlay"):
             self.request(path, status=404)
+
+    def test_cookie_bootstrap_and_script_isolation(self):
+        self.request("/api/health", headers={"Cookie": None})
+        self.assertIn("__Host-jstp=", self.response["Set-Cookie"])
+        self.assertEqual(self.request("/api/videos", headers={"Cookie":None}), [])
+        other = {"Cookie":self.new_guest()}
+        self.assertNotEqual(self.headers["Cookie"], other["Cookie"])
+        seed, = self.request("/api/scripts")
+        self.assertNotEqual(seed["id"], self.request("/api/scripts", headers=other)[0]["id"])
+        self.assertFalse((self.server.data/"guests").exists())
+        path = "/api/scripts/" + seed["id"]
+        edited = self.request(path, "PUT", {**seed, "title":"甲的试读"})
+        self.request(path, "DELETE", {"revision":edited["revision"]}, headers=other, status=409)
+        self.assertNotEqual(edited["title"], self.request("/api/scripts", headers=other)[0]["title"])
+        self.assertEqual(self.request("/api/scripts"), [edited])
+        cookie = self.headers["Cookie"]
+        broken = cookie[:-1] + ("0" if cookie[-1] != "0" else "1")
+        for value in (broken, cookie + "; " + cookie, "__Host-jstp=../../", None):
+            self.request("/api/scripts", headers={"Cookie":value, "X-JSTP-User":"joysun"}, status=403)
+        self.assertEqual(self.request("/api/scripts"), [edited])
 
     def test_only_same_origin_can_change_data(self):
         content = {"title": "试读", "body": "今天晴天。"}
@@ -103,6 +133,11 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(result["bytes"], 9)
         self.assertEqual(result, self.request(path + "/finish", "POST", finish))
         self.assertEqual(self.request("/api/videos"), [result])
+        other = {"Cookie":self.new_guest()}
+        self.assertEqual(self.request("/api/videos", headers=other), [])
+        self.request(video, headers=other, status=404)
+        self.request(video+"?download=1", headers=other, status=404)
+        self.request(path, "DELETE", headers=other, status=404)
         self.assertEqual(self.request(video, headers={"Range": "bytes=3-6"}, status=206), b"stla")
         self.assertEqual(self.response["Content-Range"], "bytes 3-6/9")
         self.request(video, headers={"Range": "bytes=9-10"}, status=416)
@@ -126,6 +161,10 @@ class ServerTests(unittest.TestCase):
                                {"lines": script, "alignmentLines": script}, status=201)
         path = "/api/speech/" + started["id"]
         pcm = b"\xdc\x05" * 3200
+        other = {"Cookie":self.new_guest()}
+        self.request(path + "/audio?seq=0", "POST", pcm, headers=other, status=404)
+        self.request(path + "/seek", "POST", {"lineIndex":0}, headers=other, status=404)
+        self.request(path + "/stop", "POST", headers=other, status=404)
         for i in range(3):
             packet = self.request(path + "/audio?seq=" + str(i), "POST", pcm)
             self.assertEqual(packet["inference_update"], i == 2)
@@ -138,11 +177,13 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(final["final"])
         self.assertFalse(final["switched"])
         self.assertEqual(final, self.request(path + "/stop", "POST"))
+        self.request(path + "/stop", "POST", headers=other, status=404)
+        self.assertIsNone(self.request("/api/diagnostics/latest", headers=other)["latest_speech"])
         latest = self.request("/api/diagnostics/latest")
         self.assertTrue(latest["latest_speech_info"]["current_process"])
         self.assertEqual(latest["latest_speech"]["audio_samples"], 12800)
         self.assertNotIn("runtime", latest["latest_speech"])
-        self.assertNotIn(str(self.server.store.root), json.dumps([final, latest]))
+        self.assertNotIn(str(self.server.data), json.dumps([final, latest]))
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ import contextlib
 import io
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -54,18 +55,22 @@ class Plan(unittest.TestCase):
                     d.stage()
 
     def test_standard_sites_and_conflicts(self):
-        site, user, group, listeners = d.nginx_plan(DUMP)
+        site, listeners = d.nginx_plan(DUMP)
         self.assertEqual(site, d.SITES[0])
-        self.assertEqual((user, group, listeners), ("www-data", None, {"80", "443"}))
+        self.assertEqual(listeners, {"80", "443"})
         plain = d.render(listeners, False)
         self.assertIn("listen [::]:80;", plain)
         self.assertNotIn("proxy_pass", plain)
         secure = d.render(listeners, True)
-        for directive in ("auth_basic_user_file /etc/jstp/users", "include /etc/jstp/proxy-key.inc",
-                          "proxy_pass http://127.0.0.1:18765", "X-JSTP-User $remote_user",
+        for directive in ("auth_basic off", "include /etc/jstp/proxy-key.inc",
+                          "proxy_pass http://127.0.0.1:18765", 'proxy_set_header X-JSTP-User ""',
+                          "limit_conn jstp_guest_uploads 2", "limit_req zone=jstp_guest_rate",
                           'proxy_set_header Authorization ""', "listen [::]:443 ssl"):
             self.assertIn(directive, secure)
         self.assertNotIn("default_server", secure)
+        self.assertNotIn("auth_basic_user_file", secure)
+        self.assertNotIn("$remote_user", secure)
+        self.assertNotIn("jstp_guest_rate", plain)
         for bad in (DUMP.replace("old.example", d.HOST), DUMP.replace("include ", "# include ")):
             with self.assertRaises(RuntimeError):
                 d.nginx_plan(bad)
@@ -78,12 +83,49 @@ class Plan(unittest.TestCase):
                 d.sitesafe(existing, "new")
             self.assertEqual(existing.read_text(), "untouched")
 
-    def test_cookie_and_password_not_in_command(self):
+    def test_guest_probes_send_origin_but_no_credentials(self):
         with patch.object(d, "run", return_value='{"ready":true}200') as call:
-            self.assertEqual(d.request(d.HOST, "/api/speech/prepare", "testpassword", True)[0], 200)
-            self.assertIn("Authorization: Basic ", call.call_args.kwargs["input"])
-            self.assertNotIn("Authorization:", str(call.call_args.args))
-            self.assertNotIn("testpassword", str(call.call_args.args))
+            self.assertEqual(d.request(d.HOST, "/api/speech/prepare", prepare=True)[0], 200)
+            self.assertIn("Origin: " + d.ORIGIN, call.call_args.args)
+            self.assertNotIn("input", call.call_args.kwargs)
+            for field in ("Authorization", "Cookie", "--user"):
+                self.assertNotIn(field, str(call.call_args.args))
+
+    def test_verify_requires_guest_backend_and_empty_initial_video_list(self):
+        health = (200, '{"app":"joysun.teleprompter.server","access":"guest"}')
+        homepage = (200, '<script src="/studio.js"></script>')
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(d.time, "sleep"), \
+                patch.object(d, "old_routes", return_value={}), patch.object(d, "request") as req:
+            req.side_effect = [health, homepage, (200, "[]"), (200, '{"ready":true}')]
+            d.verify({})
+            self.assertEqual([c.args[1] for c in req.call_args_list],
+                             ["/api/health", "/", "/api/videos", "/api/speech/prepare"])
+            req.side_effect = [health, homepage, (200, '[{"id":"unexpected"}]')]
+            with self.assertRaisesRegex(RuntimeError, "隔离"):
+                d.verify({})
+            req.side_effect = None
+            for bad in [(401, ""), (200, '{"app":"joysun.teleprompter.server"}')]:
+                req.return_value = bad
+                with self.assertRaisesRegex(RuntimeError, "免登录"):
+                    d.verify({})
+
+    def test_workspace_reuses_proxy_secret_and_never_changes_old_password_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state, conf = root / "state", root / "etc"
+            user = SimpleNamespace(pw_dir=str(state), pw_uid=1000, pw_gid=1000)
+            with patch.multiple(d, APP=root / "app", CONF=conf, STATE=state, WEBROOT=root / "web"), \
+                    patch.object(d.pwd, "getpwnam", return_value=user), patch.object(d.os, "chown"), \
+                    patch.object(d, "run") as cmd:
+                d.workspace()
+                self.assertFalse((conf / "users").exists())
+                key = (conf / "secret.env").read_text().strip().split("=")[1]
+                self.assertRegex(key, "^[0-9a-f]{64}$")
+                (conf / "users").write_text("old")
+                d.workspace()
+                self.assertEqual((conf / "users").read_text(), "old")
+                self.assertIn(key, (conf / "proxy-key.inc").read_text())
+                cmd.assert_not_called()
 
     def test_check_other_hosts_even_if_status_is_identical(self):
         with contextlib.redirect_stdout(io.StringIO()), \
@@ -112,16 +154,30 @@ class Transaction(unittest.TestCase):
         stack.enter_context(patch.multiple(d, CONF=self.conf, APP=self.app, BACKUP=self.backup,
             CURRENT=self.app / "current", HOOK=root / "hook", UNIT=root / "unit", SITES=[self.site]))
         stack.enter_context(patch.object(d, "run"))
-        stack.enter_context(patch.object(d, "workspace", return_value="demo"))
+        stack.enter_context(patch.object(d, "workspace"))
         stack.enter_context(patch.object(d, "stage", return_value=self.new))
         stack.enter_context(patch.object(d, "setup_https",
             side_effect=lambda site, v6: d.sitesafe(site, d.render(v6, True))))
         self.verify = stack.enter_context(patch.object(d, "verify"))
 
+    def test_probe_does_not_switch_sites_or_install_a_service(self):
+        with patch.object(d, "old_routes", return_value={}), \
+                patch.object(d.shutil, "which", return_value="/usr/bin/systemd-run"), \
+                patch.object(Path, "read_text", return_value="MemTotal: 4194304 kB\nMemAvailable: 2461876 kB\n"):
+            d.probe({})
+        d.run.assert_called_once()
+        args = d.run.call_args.args
+        self.assertEqual(args[0], "systemd-run")
+        self.assertIn("--property=CPUQuota=100%", args)
+        self.assertIn("--property=MemoryMax=1892M", args)
+        self.assertIn("deploy.probe", args)
+        d.setup_https.assert_not_called()
+        self.assertFalse(self.site.exists() or d.CURRENT.is_symlink() or d.UNIT.exists())
+
     def test_failed_first_deployment_disables_only_new_site(self):
         self.verify.side_effect = RuntimeError("model not ready")
         with self.assertRaisesRegex(RuntimeError, "model not ready"):
-            d.install(self.site, 0, set(), {})
+            d.install(self.site, set(), {})
         self.assertFalse(d.CURRENT.is_symlink())
         self.assertFalse(self.site.exists())
         self.assertFalse(d.UNIT.exists())
@@ -133,7 +189,7 @@ class Transaction(unittest.TestCase):
         before = d.MARK + "\nold"
         for f in self.site, d.UNIT, d.HOOK:
             f.write_text(before)
-        d.install(self.site, 0, set(), {})
+        d.install(self.site, set(), {})
         self.assertEqual(d.CURRENT.resolve(), self.new)
         d.restore(d.json.loads(self.backup.read_text()))
         self.assertEqual(d.CURRENT.resolve(), self.old)
@@ -144,5 +200,5 @@ class Transaction(unittest.TestCase):
         d.point(self.new)
         (self.conf / "pending.json").touch()
         with self.assertRaisesRegex(RuntimeError, "rollback"):
-            d.install(self.site, 0, set(), {})
+            d.install(self.site, set(), {})
         self.verify.assert_not_called()

@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Single-workspace deployment for an existing Debian/Ubuntu Nginx host."""
+"""Guest workspace deployment for an existing Debian/Ubuntu Nginx host."""
 from __future__ import annotations
 
 import argparse
-import base64
 import fcntl
-import getpass
 import grp
 import json
 import os
@@ -54,14 +52,12 @@ def run(*args, capture=False, **kwargs):
     return r.stdout.strip() if capture else None
 
 
-def atomic(path, data, mode=0o600, gid=None):
+def atomic(path, data, mode=0o600):
     require(not path.is_symlink(), f"拒绝覆盖链接 {path}")
     with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as f:
         f.write(data)
         f.flush()
         os.fchmod(f.fileno(), mode)
-        if gid is not None:
-            os.fchown(f.fileno(), 0, gid)
         os.fsync(f.fileno())
     os.replace(f.name, path)
 
@@ -94,10 +90,8 @@ def nginx_plan(dump):
             if any(host in names for host, _ in OLD):
                 print(f"  {name}  server_name {names.strip()}")
     whole = clean(dump)
-    worker = re.search(r"(?m)^\s*user\s+(\S+?)(?:\s+(\S+?))?\s*;", top)
-    require(worker, "无法确定 Nginx worker 用户组，停止。")
     ipv6 = set(re.findall(r"listen\s+\[::\]:(80|443)\b", whole))
-    return site, worker[1], worker[2], ipv6
+    return site, ipv6
 
 
 def render(ipv6, tls):
@@ -109,21 +103,14 @@ def render(ipv6, tls):
     return body
 
 
-def request(host, uri, password=None, prepare=False, status_only=False):
-    # Keep the user password and proxy secret out of arguments, logs and Git.
+def request(host, uri, *, prepare=False):
+    # Every deployment probe starts without browser credentials or cookies.
     cmd = ["curl", "-q", "--noproxy", "*", "-sS", "--connect-timeout", "5",
            "--max-time", "890" if prepare else "12", "--resolve", f"{host}:443:127.0.0.1",
            "-w", "%{http_code}", f"https://{host}{uri}"]
-    headers = ""
-    if status_only:
-        cmd += ["-o", "/dev/null"]
-    if password is not None:
-        token = base64.b64encode(("joysun:" + password).encode()).decode()
-        headers = f"Authorization: Basic {token}\n"
-        cmd += ["-H", "@-"]
     if prepare:
         cmd += ["-H", "Origin: " + ORIGIN, "-H", "Content-Type: application/json", "-d", "{}"]
-    output = run(*cmd, input=headers, capture=True)
+    output = run(*cmd, capture=True)
     return int(output[-3:]), output[:-3]
 
 
@@ -154,13 +141,13 @@ def old_routes():
 
 
 def preflight():
-    for cmd in ("nginx", "systemctl", "git", "curl", "tar", "runuser", "openssl", "htpasswd",
+    for cmd in ("nginx", "systemctl", "git", "curl", "tar", "runuser", "openssl",
                 "certbot", "ffmpeg", "useradd"):
         require(shutil.which(cmd), f"缺少 {cmd}，见 README 依赖安装。")
     require((3, 10) <= sys.version_info[:2] <= (3, 12), "请使用 Python 3.10–3.12 运行。")
     import ensurepip, venv  # noqa: F401
     run("systemctl", "is-active", "--quiet", "nginx")
-    site, worker, group, ipv6 = nginx_plan(run("nginx", "-T", capture=True))
+    site, ipv6 = nginx_plan(run("nginx", "-T", capture=True))
     require(site.parent.is_dir(), "站点目录不存在。")
     for path in (site, UNIT, HOOK):
         managed(path)
@@ -185,7 +172,6 @@ def preflight():
         with socket.socket() as s:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             s.bind(("127.0.0.1", 18765))
-    gid = grp.getgrnam(group).gr_gid if group else pwd.getpwnam(worker).pw_gid
     entries = {item[4][0] for item in socket.getaddrinfo(HOST, 443, type=socket.SOCK_STREAM)}
     others = {item[4][0] for h, _ in OLD for item in socket.getaddrinfo(h, 443, type=socket.SOCK_STREAM)}
     print(HOST, "DNS", sorted(entries), "配置目标", site)
@@ -194,10 +180,10 @@ def preflight():
             "已有 AAAA，但当前 Nginx 未同时监听 IPv6 80/443。")
     print("CPU", os.cpu_count(), "磁盘可用 GiB", round(shutil.disk_usage("/opt").free/2**30, 1))
     print(next((s for s in Path("/proc/meminfo").read_text().splitlines() if s.startswith("MemAvailable:")), ""))
-    return site, gid, ipv6, old_routes()
+    return site, ipv6, old_routes()
 
 
-def workspace(gid):
+def workspace():
     for path in (APP, APP / "releases", CONF, WEBROOT):
         path.mkdir(exist_ok=True, mode=0o755)
     atomic(CONF / "owner", MARK + "\n")
@@ -216,17 +202,6 @@ def workspace(gid):
     key = keyfile.read_text().strip().removeprefix("JSTP_PROXY_KEY=")
     require(re.fullmatch(r"[0-9a-f]{64}", key), "代理密钥文件格式异常。")
     atomic(CONF / "proxy-key.inc", f"proxy_set_header X-JSTP-Key {key};\n")
-    users = CONF / "users"
-    if users.exists():
-        password = getpass.getpass("输入已有的提词器账号 joysun 密码 → ")
-        run("htpasswd", "-iv", users, "joysun", input=password + "\n")
-    else:
-        password = getpass.getpass("新建提词器账号 joysun，输入独立密码（12 至 72 个英文、数字或符号）→ ")
-        require(re.fullmatch("[!-~]{12,72}", password) and password == getpass.getpass("再次输入 → "),
-                "密码长度或确认不符。")
-        entry = run("htpasswd", "-niB", "joysun", input=password + "\n", capture=True)
-        atomic(users, entry + "\n", 0o640, gid)
-    return password
 
 
 def stage():
@@ -330,38 +305,42 @@ def restore(previous):
     if previous["release"]:
         run("systemctl", "restart", "jstp")
     reload_nginx()
-    print("已恢复上次部署前的版本和站点状态，台词、录像、账号与证书保留。")
+    print("已恢复上次部署前的版本和站点状态，台词、录像与证书保留。")
 
 
-def verify(password, before):
+def verify(before):
     for _ in range(25):
         try:
-            if request(HOST, "/api/health", status_only=True)[0] == 401:
-                status, body = request(HOST, "/api/health", password)
-                if status == 200 and json.loads(body).get("app") == "joysun.teleprompter.server":
+            status, body = request(HOST, "/api/health")
+            if status == 200:
+                health = json.loads(body)
+                if (isinstance(health, dict) and health.get("app") == "joysun.teleprompter.server"
+                        and health.get("access") == "guest"):
                     break
         except (sp.CalledProcessError, ValueError):
             pass
         time.sleep(1)
     else:
-        raise RuntimeError("未通过 HTTPS、匿名拦截或工作台健康检查。")
-    print("HTTPS 鉴权通过，版本", json.loads(body).get("version"))
-    require(request(HOST, "/", password, status_only=True)[0] == 200, "工作台主页无响应。")
-    require(request(HOST, "/api/videos", status_only=True)[0] == 401, "录像访问保护异常。")
+        raise RuntimeError("未通过 HTTPS 免登录访问及工作台健康检查。")
+    print("HTTPS 免登录访问通过，版本", health.get("version"))
+    status, body = request(HOST, "/")
+    require(status == 200 and "/studio.js" in body, "工作台首页检查失败。")
+    status, body = request(HOST, "/api/videos")
+    require(status == 200 and json.loads(body) == [], "未通过新访客录像隔离检查。")
     print("准备 FunASR CPU 模型，首次会下载权重，请保持连接。", flush=True)
-    status, body = request(HOST, "/api/speech/prepare", password, prepare=True)
+    status, body = request(HOST, "/api/speech/prepare", prepare=True)
     require(status == 200 and json.loads(body).get("ready"), "模型加载失败，查看 journalctl -u jstp。")
     require(before == old_routes(), "其他站点返回状态发生变化。")
-    print("PASS  HTTPS、认证、主页、FunASR 加载及原站入口检查通过。")
+    print("PASS  HTTPS 免登录、主页、访客录像隔离、FunASR 加载及原站入口检查通过。")
 
 
-def install(site, gid, ipv6, before):
+def install(site, ipv6, before):
     require(not (CONF / "pending.json").exists(), "有未完成的部署，请先 rollback。")
-    password = workspace(gid)
+    workspace()
     release = stage()
     if CURRENT.resolve() == release and site.exists() and UNIT.exists():
         print("当前已是此版本，仅进行验收。")
-        verify(password, before)
+        verify(before)
         return
     previous = snapshot(site)
     atomic(CONF / "pending.json", json.dumps(previous))
@@ -372,7 +351,7 @@ def install(site, gid, ipv6, before):
         run("systemctl", "daemon-reload")
         run("systemctl", "enable", "jstp")
         run("systemctl", "restart", "jstp")
-        verify(password, before)
+        verify(before)
     except BaseException:
         print("安装或验收失败，正在回退本项目。", file=sys.stderr)
         restore(previous)
@@ -382,9 +361,34 @@ def install(site, gid, ipv6, before):
     print("已部署", release.name, ORIGIN)
 
 
+def probe(before):
+    """Optional pre-launch check. No site, certificate, active link or unit changes."""
+    require(not (CONF / "pending.json").exists(), "有未完成的部署，请先 rollback。")
+    require(shutil.which("systemd-run"), "本机没有 systemd-run，无法隔离试跑。")
+    require(not CURRENT.exists(), "本机已有工作台，请使用 verify，避免同时加载两个模型。")
+    workspace()
+    release = stage()
+    info = Path("/proc/meminfo").read_text()
+    available = int(re.search(r"(?m)^MemAvailable:\s+(\d+)", info)[1]) // 1024
+    total = int(re.search(r"(?m)^MemTotal:\s+(\d+)", info)[1]) // 1024
+    cap = min(total * 60 // 100, available - 512)
+    require(cap > 0, "当前内存不足以保留 512 MiB 余量，取消试跑。")
+    print(f"仅试跑模型，限 1 核、{cap} MiB。首次需下载模型。", flush=True)
+    run("systemd-run", "--wait", "--pipe", "--collect", "--uid=jstp", "--gid=jstp",
+        "--working-directory=" + str(release), "--property=CPUQuota=100%",
+        f"--property=MemoryMax={cap}M", "--property=MemorySwapMax=0", "--nice=10",
+        "--property=NoNewPrivileges=yes", "--property=RuntimeMaxSec=1200",
+        "--setenv=HOME=/var/lib/jstp", "--setenv=MODELSCOPE_CACHE=/var/lib/jstp/models",
+        "--setenv=XDG_CACHE_HOME=/var/lib/jstp/cache", "--setenv=OMP_NUM_THREADS=2",
+        "--setenv=MKL_NUM_THREADS=2", "--setenv=OPENBLAS_NUM_THREADS=1",
+        release / "venv/bin/python", "-B", "-m", "deploy.probe")
+    require(before == old_routes(), "原站入口响应发生变化，请先核查服务器。")
+    print("PASS  模型试跑完成，原站入口检查通过，提词器网站尚未开放。")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("check", "install", "verify", "rollback"))
+    parser.add_argument("action", choices=("check", "probe", "install", "verify", "rollback"))
     args = parser.parse_args()
     require(os.geteuid() == 0, "请在服务器上使用 root 运行。")
     os.umask(0o022)
@@ -400,8 +404,10 @@ def main():
         plan = preflight()
         if args.action == "install":
             install(*plan)
+        elif args.action == "probe":
+            probe(plan[-1])
         elif args.action == "verify":
-            verify(getpass.getpass("输入提词器账号 joysun 密码 → "), plan[-1])
+            verify(plan[-1])
         else:
             print("PASS  部署预检完成，未切换站点。")
 

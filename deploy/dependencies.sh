@@ -12,7 +12,6 @@ for pkg in python3-venv python3-dev build-essential libsndfile1 libgomp1 ca-cert
         missing+=("$pkg")
     fi
 done
-command -v htpasswd >/dev/null || missing+=(apache2-utils)
 for cmd in curl openssl certbot ffmpeg; do
     command -v "$cmd" >/dev/null || missing+=("$cmd")
 done

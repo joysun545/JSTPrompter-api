@@ -10,6 +10,15 @@ server {
     location / { return 308 https://jstp.joysundigitech.com$request_uri; }
 }
 # HTTPS
+# These named zones are referenced only by the JSTP HTTPS server.
+limit_req_zone $binary_remote_addr zone=jstp_guest_rate:1m rate=25r/s;
+limit_conn_zone $server_name zone=jstp_guest_total:1m;
+map $uri $jstp_guest_chunk {
+    default "";
+    ~^/api/recordings/[^/]+/chunks/ jstp;
+}
+limit_conn_zone $jstp_guest_chunk zone=jstp_guest_uploads:1m;
+
 server {
     listen 443 ssl;
     #IPv6 listen [::]:443 ssl;
@@ -19,8 +28,12 @@ server {
     ssl_protocols TLSv1.2 TLSv1.3;
 
     access_log off;
-    auth_basic "JoySun Teleprompter";
-    auth_basic_user_file /etc/jstp/users;
+    auth_basic off;
+    limit_req zone=jstp_guest_rate burst=40 nodelay;
+    limit_req_status 429;
+    limit_conn jstp_guest_total 16;
+    limit_conn jstp_guest_uploads 2;
+    limit_conn_status 429;
     client_max_body_size 128m;
     client_body_timeout 120s;
     add_header Permissions-Policy "camera=(self), microphone=(self)" always;
@@ -34,7 +47,7 @@ server {
         proxy_set_header Connection close;
         proxy_set_header Authorization "";
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-JSTP-User $remote_user;
+        proxy_set_header X-JSTP-User "";
         include /etc/jstp/proxy-key.inc;
         proxy_connect_timeout 5s;
         proxy_send_timeout 120s;

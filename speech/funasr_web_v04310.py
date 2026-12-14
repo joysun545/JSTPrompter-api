@@ -263,7 +263,7 @@ class FunASRWebService:
                     with self.lock:
                         self.sessions.pop(session.id, None)
 
-    def start(self, lines, start_index=0, capture=None, alignment_lines=None):
+    def start(self, lines, start_index=0, capture=None, alignment_lines=None, *, workspace=None):
         readable = normalize_alignment if alignment_lines is not None else normalize
         if (not isinstance(lines, list) or not lines or len(lines) > (12000 if alignment_lines is not None else 1000)
                 or any(not isinstance(line, str) or not readable(line) for line in lines)):
@@ -284,6 +284,7 @@ class FunASRWebService:
         session = Session(lines, start_index, capture=capture, alignment_lines=alignment_lines,
                           presentation_active=self.presentation_active,
                           terminal_paint_active=self.terminal_paint_active, resume_handoff_active=self.resume_handoff_active)
+        session.workspace = workspace
         with self.lock:
             if self.closed:
                 raise FunASRError(503, "FunASR 服务已关闭。")
@@ -294,12 +295,12 @@ class FunASRWebService:
                 "endpointSilenceMs": 1200,
                 "engine": "FunASR Streaming + Text Alignment V2.1 + P2.6"}
 
-    def _session(self, sid):
+    def _session(self, sid, workspace):
         with self.lock:
             if self.closed:
                 raise FunASRError(503, "FunASR 服务已关闭。")
             session = self.sessions.get(sid)
-            if session is None:
+            if session is None or session.workspace != workspace:
                 raise FunASRError(404, "语音会话已结束，请重新开始跟读。")
             return session
 
@@ -496,11 +497,11 @@ class FunASRWebService:
         session.segment_had_speech = False
         return result
 
-    def audio(self, sid, seq, body):
+    def audio(self, sid, seq, body, *, workspace=None):
         if (type(seq) is not int or seq < 0 or not isinstance(body, (bytes, bytearray))
                 or not body or len(body) % 2 or len(body) > PACKET_SAMPLES * 2):
             raise FunASRError(400, "需要最多200ms的16kHz单声道PCM16音频包。")
-        session = self._session(sid)
+        session = self._session(sid, workspace)
         digest = hashlib.sha256(body).digest()
         with session.lock:
             self._active(session)
@@ -574,8 +575,8 @@ class FunASRWebService:
             self._record(session, payload)
             return payload
 
-    def seek(self, sid, line_index):
-        session = self._session(sid)
+    def seek(self, sid, line_index, *, workspace=None):
+        session = self._session(sid, workspace)
         self._index(line_index, len(session.lines))
         with session.lock:
             self._active(session)
@@ -601,11 +602,12 @@ class FunASRWebService:
             return payload
 
     def _save_diagnostics(self, session, payload):
-        if self.diagnostics_dir is None:
+        directory = session.workspace / "speech_diagnostics" if session.workspace else self.diagnostics_dir
+        if directory is None:
             return
         try:
-            self.diagnostics_dir.mkdir(parents=True, exist_ok=True)
-            path = self.diagnostics_dir / f"V04310_{session.id}.json"
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / f"V04310_{session.id}.json"
             document = {"version": VERSION, "api_version": VERSION, "runtime": self.runtime, "model": MODEL,
                         "sample_rate": SAMPLE_RATE, "packet_samples": PACKET_SAMPLES,
                         "inference_samples": INFERENCE_SAMPLES, "chunk_size": CHUNK_SIZE,
@@ -637,17 +639,20 @@ class FunASRWebService:
         except Exception as exc:
             payload["diagnostics_warning"] = f"语音诊断保存失败：{type(exc).__name__}"
 
-    def stop(self, sid):
+    def stop(self, sid, *, workspace=None):
+        cache_key = (workspace, sid)
         with self.lock:
-            if sid in self.completed:
-                return self.completed[sid]
+            if cache_key in self.completed:
+                return self.completed[cache_key]
             session = self.sessions.get(sid)
+        if (session is None and workspace is not None) or (session and session.workspace != workspace):
+            raise FunASRError(404, "此工作台没有这个语音会话。")
         if session is None:
             return {"text": "", "asr_delta": "", "final": True, "text_mode": "delta"}
         with session.lock:
             if session.closed:
                 with self.lock:
-                    return self.completed.get(sid, {"text": "", "final": True})
+                    return self.completed.get(cache_key, {"text": "", "final": True})
             session.closed = True
             stop_presentation = getattr(session.follow_bridge, "stop_presentation", None)
             if stop_presentation is not None:
@@ -686,7 +691,7 @@ class FunASRWebService:
             self._save_diagnostics(session, payload)
             with self.lock:
                 self.sessions.pop(sid, None)
-                self.completed[sid] = payload
+                self.completed[cache_key] = payload
                 while len(self.completed) > 64:
                     self.completed.popitem(last=False)
             return payload
@@ -700,4 +705,4 @@ class FunASRWebService:
         # stop serializes finalization with in-flight audio and all other model
         # calls. New requests cannot acquire/create sessions after closed=True.
         for session in sessions:
-            self.stop(session.id)
+            self.stop(session.id, workspace=session.workspace)

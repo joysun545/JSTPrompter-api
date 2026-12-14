@@ -16,6 +16,16 @@ SILENCE = b"\x00\x00" * 3200
 
 
 class PacketTests(unittest.TestCase):
+    def test_guest_probe_uses_real_framing_without_writing_diagnostics(self):
+        from deploy.probe import measure
+        model = Mock()
+        model.generate.return_value = []
+        probe = FunASRWebService(model_factory=lambda **kw: model)
+        self.assertEqual(len(measure(probe)), 6)
+        self.assertEqual(sum(not call.kwargs["is_final"] for call in model.generate.call_args_list), 6)
+        self.assertIsNone(probe.diagnostics_dir)
+        self.assertTrue(probe.closed)
+
     def setUp(self):
         self.model = Mock()
         self.model.generate.side_effect = [[{"text": "风吹树林"}], [], [], [{"text": "雨落"}]]

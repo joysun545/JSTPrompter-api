@@ -1,11 +1,15 @@
-"""Single-operator JoySun Studio. Only the local HTTPS reverse proxy is trusted."""
+"""Guest workspaces served behind the local HTTPS reverse proxy."""
 import argparse
+import hashlib
 import hmac
 import json
 import os
 import re
+import secrets
 import signal
+import threading
 import time
+import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -20,6 +24,7 @@ IDENTITY = "joysun.teleprompter.server"
 KEY = r"([0-9a-f]{32})"
 MIME = {".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".svg": "image/svg+xml"}
 DEMO = "欢迎使用智能提词器。请先编辑台词，选择设备，再开始试读。"
+COOKIE = "__Host-jstp"
 
 
 def enabled(name):
@@ -49,9 +54,25 @@ class StudioServer(ThreadingHTTPServer):
             raise ValueError("JSTP_PROXY_KEY requires at least 32 ASCII letters or digits")
         self.proxy_key = proxy_key
         self.started_at = time.time()
-        self.store = Store(data, DEMO)
-        self.funasr = make_service(self.store.root / "speech_diagnostics")
+        self.data = Path(data)
+        self._stores = weakref.WeakValueDictionary()
+        self._store_lock = threading.Lock()
+        self.funasr = make_service()
         super().__init__(("127.0.0.1", port), Handler)
+
+    def store_for(self, folder):
+        # Concurrent operations in one directory must share the same write lock.
+        with self._store_lock:
+            store = self._stores.get(folder)
+            if store is None:
+                store = Store(folder, DEMO, seed=self.demo(folder))
+                self._stores[folder] = store
+            return store
+
+    def demo(self, folder):
+        key = hashlib.sha256(("demo/" + folder.name).encode()).hexdigest()[:32]
+        return {"id": key, "title": "提词器试读", "body": DEMO,
+                "updated": int(self.started_at * 1000), "revision": 1}
 
     def server_close(self):
         super().server_close()
@@ -69,6 +90,9 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def end_headers(self):
+        if getattr(self, "issue_cookie", None):
+            self.send_header("Set-Cookie", f"{COOKIE}={self.issue_cookie}; Path=/; "
+                             "Max-Age=31536000; Secure; HttpOnly; SameSite=Lax")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("X-Frame-Options", "DENY")
@@ -90,21 +114,38 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def check_origin(self):
-        # The proxy replaces these headers after HTTPS Basic authentication.
+        # Only the reverse proxy sees the internal key. No user login is needed.
         keys = self.headers.get_all("X-JSTP-Key", [])
-        users = self.headers.get_all("X-JSTP-User", [])
         if (self.headers.get_all("Host") != [HOST]
                 or self.headers.get_all("X-Forwarded-Proto") != ["https"]
-                or len(users) != 1 or not users[0].strip()
                 or len(keys) != 1 or not keys[0].isascii()
                 or not hmac.compare_digest(keys[0], self.server.proxy_key)):
-            raise Problem(403, "请从工作台入口登录。")
+            raise Problem(403, "请通过工作台的 HTTPS 地址访问。")
         origins = self.headers.get_all("Origin", [])
         writing = self.command not in ("GET", "HEAD")
         if (origins or writing) and origins != ["https://" + HOST]:
             raise Problem(403, "请求来源无效。")
         if writing and self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
             raise Problem(403, "请从当前工作台操作。")
+
+    def guest_folder(self, bootstrap=False):
+        def sign(value):
+            return hmac.digest(self.server.proxy_key.encode("ascii"),
+                               b"jstp-guest-v1/" + value.encode("ascii"), "sha256").hex()
+
+        values = [item.strip().partition("=")[2]
+                  for header in self.headers.get_all("Cookie", [])
+                  for item in header.split(";") if item.strip().startswith(COOKIE + "=")]
+        raw = values[0] if len(values) == 1 else ""
+        nonce, _, signature = raw.partition(".")
+        if not (re.fullmatch("[0-9a-f]{64}", nonce) and signature.isascii()
+                and hmac.compare_digest(signature, sign(nonce))):
+            if not bootstrap:
+                return None
+            nonce = secrets.token_hex(32)
+            self.issue_cookie = nonce + "." + sign(nonce)
+        # Never use a client-provided path or store the cookie itself on disk.
+        return self.server.data / "guests" / hashlib.sha256(nonce.encode()).hexdigest()
 
     def body(self, maxbytes):
         lengths = self.headers.get_all("Content-Length", [])
@@ -177,6 +218,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def handle_request(self):
+        self.issue_cookie = None
         try:
             self.check_origin()
             self.route()
@@ -197,44 +239,64 @@ class Handler(BaseHTTPRequestHandler):
         m = self.command
         get = m in ("GET", "HEAD")
         if p == "/api/health" and get:
-            return self.reply({"app": IDENTITY, "version": VERSION})
-        if p == "/api/scripts":
-            if get:
-                return self.reply(s.store.scripts())
-            if m == "POST":
-                return self.reply(s.store.save_script(self.payload()), 201)
-        match = re.fullmatch("/api/scripts/" + KEY, p)
-        if match:
-            if m == "PUT":
-                return self.reply(s.store.save_script(self.payload(), match[1]))
-            if m == "DELETE":
-                return self.reply(s.store.delete_script(match[1], self.payload().get("revision")))
-        if p == "/api/videos" and get:
-            return self.reply(s.store.list_takes())
-        if p == "/api/recordings" and m == "POST":
-            return self.reply(s.store.create_take(self.payload()), 201)
-        match = re.fullmatch("/api/recordings/" + KEY + r"/chunks/(\d{1,10})", p)
-        if match and m == "PUT":
-            return self.reply(s.store.write(match[1], int(match[2]), self.body(128 * 1024 * 1024)))
-        match = re.fullmatch("/api/recordings/" + KEY + "/finish", p)
-        if match and m == "POST":
-            return self.reply(s.store.finish(match[1], self.payload()))
-        match = re.fullmatch("/api/(?:recordings|videos)/" + KEY, p)
-        if match and m == "DELETE":
-            return self.reply(s.store.delete_take(match[1]))
-        match = re.fullmatch("/api/videos/" + KEY + "/file", p)
-        if match and get:
-            with s.store.db() as db:
-                row = s.store.take(db, match[1])
-            suffix = row["ext"] if row["ready"] else "part"
-            path = s.store.videos / (row["id"] + "." + suffix)
-            return self.file(path, row["mime"], row["bytes"], row["title"] + "." + row["ext"] if "download" in q else None)
+            self.guest_folder(bootstrap=True)
+            return self.reply({"app": IDENTITY, "version": VERSION, "access": "guest"})
         if p == "/api/speech/status" and get:
             return self.reply(s.funasr.status())
         if p == "/api/speech/prepare" and m == "POST":
             return self.reply(s.funasr.prepare())
+        if get and (p == "/" or re.fullmatch(r"/[a-zA-Z0-9_][-a-zA-Z0-9_.]*", p)):
+            path = WEB / (p[1:] or "index.html")
+            if path.suffix in MIME:
+                if path.name == "index.html":
+                    self.guest_folder(bootstrap=True)
+                return self.file(path, MIME[path.suffix])
+        if not p.startswith("/api/"):
+            raise Problem(404, "找不到这个接口。")
+        folder = self.guest_folder()
+        if folder is None:
+            if get and p == "/api/videos":
+                return self.reply([])
+            raise Problem(403, "请允许本站使用 Cookie 后刷新工作台。")
+        # Read-only visits don't need to allocate a SQLite database.
+        if p == "/api/scripts" and get and not (folder / "studio.sqlite3").exists():
+            return self.reply([s.demo(folder)])
+        if p == "/api/videos" and get and not (folder / "studio.sqlite3").exists():
+            return self.reply([])
+        if p == "/api/scripts":
+            if get:
+                return self.reply(s.store_for(folder).scripts())
+            if m == "POST":
+                return self.reply(s.store_for(folder).save_script(self.payload()), 201)
+        match = re.fullmatch("/api/scripts/" + KEY, p)
+        if match:
+            if m == "PUT":
+                return self.reply(s.store_for(folder).save_script(self.payload(), match[1]))
+            if m == "DELETE":
+                return self.reply(s.store_for(folder).delete_script(match[1], self.payload().get("revision")))
+        if p == "/api/videos" and get:
+            return self.reply(s.store_for(folder).list_takes())
+        if p == "/api/recordings" and m == "POST":
+            return self.reply(s.store_for(folder).create_take(self.payload()), 201)
+        match = re.fullmatch("/api/recordings/" + KEY + r"/chunks/(\d{1,10})", p)
+        if match and m == "PUT":
+            return self.reply(s.store_for(folder).write(match[1], int(match[2]), self.body(128 * 1024 * 1024)))
+        match = re.fullmatch("/api/recordings/" + KEY + "/finish", p)
+        if match and m == "POST":
+            return self.reply(s.store_for(folder).finish(match[1], self.payload()))
+        match = re.fullmatch("/api/(?:recordings|videos)/" + KEY, p)
+        if match and m == "DELETE":
+            return self.reply(s.store_for(folder).delete_take(match[1]))
+        match = re.fullmatch("/api/videos/" + KEY + "/file", p)
+        if match and get:
+            store = s.store_for(folder)
+            with store.db() as db:
+                row = store.take(db, match[1])
+            suffix = row["ext"] if row["ready"] else "part"
+            path = store.videos / (row["id"] + "." + suffix)
+            return self.file(path, row["mime"], row["bytes"], row["title"] + "." + row["ext"] if "download" in q else None)
         if p == "/api/diagnostics/latest" and get:
-            directory = s.store.root / "speech_diagnostics"
+            directory = folder / "speech_diagnostics"
             candidate = max((x for x in directory.glob("V0*.json") if x.is_file() and not x.is_symlink()),
                             key=lambda x: x.stat().st_mtime, default=None)
             latest = None
@@ -261,19 +323,16 @@ class Handler(BaseHTTPRequestHandler):
             obj = self.payload()
             return self.reply(s.funasr.start(
                 obj.get("lines"), start_index=obj.get("startIndex", 0),
-                capture=obj.get("capture"), alignment_lines=obj.get("alignmentLines")), 201)
+                capture=obj.get("capture"), alignment_lines=obj.get("alignmentLines"), workspace=folder), 201)
         match = re.fullmatch(r"/api/speech/([a-zA-Z0-9_-]{1,128})/(audio|stop)", p)
         if match and m == "POST":
             if match[2] == "stop":
-                return self.reply(s.funasr.stop(match[1]))
-            return self.reply(s.funasr.audio(match[1], int(q.get("seq", ["-1"])[0]), self.body(65536)))
+                return self.reply(s.funasr.stop(match[1], workspace=folder))
+            return self.reply(s.funasr.audio(match[1], int(q.get("seq", ["-1"])[0]),
+                                             self.body(65536), workspace=folder))
         match = re.fullmatch(r"/api/speech/([a-zA-Z0-9_-]{1,128})/seek", p)
         if match and m == "POST":
-            return self.reply(s.funasr.seek(match[1], self.payload().get("lineIndex")))
-        if get and (p == "/" or re.fullmatch(r"/[a-zA-Z0-9_][-a-zA-Z0-9_.]*", p)):
-            path = WEB / (p[1:] or "index.html")
-            if path.suffix in MIME:
-                return self.file(path, MIME[path.suffix])
+            return self.reply(s.funasr.seek(match[1], self.payload().get("lineIndex"), workspace=folder))
         raise Problem(404, "找不到这个接口。")
 
     do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = handle_request
