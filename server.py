@@ -60,6 +60,7 @@ def make_service(diagnostics_dir=None):
         resume_handoff_active=enabled("JOYSUN_RESUME_HANDOFF"),
         complete_row_active=enabled("JOYSUN_COMPLETE_ROW"),
         lexical_paint_active=enabled("JOYSUN_LEXICAL_PAINT"),
+        tail_paint_active=enabled("JOYSUN_TAIL_PAINT"),
     )
 
 
