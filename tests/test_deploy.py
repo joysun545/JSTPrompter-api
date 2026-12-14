@@ -92,12 +92,14 @@ class Plan(unittest.TestCase):
                 self.assertNotIn(field, str(call.call_args.args))
 
     def test_verify_requires_guest_backend_and_empty_initial_video_list(self):
-        health = (200, '{"app":"joysun.teleprompter.server","access":"guest"}')
+        health = (200, '{"app":"joysun.teleprompter.server","access":"guest","instance":"worker1"}')
         homepage = (200, '<script src="/studio.js"></script>')
         with contextlib.redirect_stdout(io.StringIO()), patch.object(d.time, "sleep"), \
-                patch.object(d, "old_routes", return_value={}), patch.object(d, "request") as req:
+                patch.object(d, "old_routes", return_value={}), patch.object(d, "request") as req, \
+                patch.object(d, "check_stream") as stream, patch.object(d, "run"):
             req.side_effect = [health, homepage, (200, "[]"), (200, '{"ready":true}')]
             d.verify({})
+            stream.assert_called_once_with("worker1")
             self.assertEqual([c.args[1] for c in req.call_args_list],
                              ["/api/health", "/", "/api/videos", "/api/speech/prepare"])
             req.side_effect = [health, homepage, (200, '[{"id":"unexpected"}]')]
@@ -108,6 +110,26 @@ class Plan(unittest.TestCase):
                 req.return_value = bad
                 with self.assertRaisesRegex(RuntimeError, "免登录"):
                     d.verify({})
+
+    def test_stream_check_rejects_restart_and_gateway_error(self):
+        with patch.object(d, "request") as req:
+            req.return_value = (200, '{"instance":"worker2"}')
+            with self.assertRaisesRegex(RuntimeError, "实例"):
+                d.check_stream("worker1")
+            req.side_effect = [(200, '{"instance":"worker1"}'), (502, '<html>guest</html>')]
+            with self.assertRaisesRegex(RuntimeError, "HTTP 502"):
+                d.check_stream("worker1")
+
+    def test_stream_check_passes_binary_pcm_and_uses_private_cookie_jar(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(d, "run", return_value="{}200") as cmd:
+            guest = Path(tmp)
+            (guest / "cookies").touch()
+            d.request(d.HOST, "/api/speech/mock/audio?seq=0", guest=guest, data=bytes(range(256)))
+            args = cmd.call_args.args
+            self.assertIn("-b", args)
+            self.assertIn("-c", args)
+            self.assertIn("--data-binary", args)
+            self.assertEqual((guest/"packet").read_bytes(), bytes(range(256)))
 
     def test_workspace_reuses_proxy_secret_and_never_changes_old_password_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -159,6 +181,20 @@ class Transaction(unittest.TestCase):
         stack.enter_context(patch.object(d, "setup_https",
             side_effect=lambda site, v6: d.sitesafe(site, d.render(v6, True))))
         self.verify = stack.enter_context(patch.object(d, "verify"))
+
+    def test_venv_reuse_only_from_a_matching_ready_release(self):
+        d.point(self.old)
+        (self.old / ".ready").write_text(self.old.name)
+        env = self.old / "venv"
+        (env / "bin").mkdir(parents=True)
+        (env / "bin/python").touch()
+        (env / "pyvenv.cfg").touch()
+        for release in (self.old, self.new):
+            (release / "requirements.txt").write_text("asr")
+        self.assertEqual(d.previous_env(self.new), env)
+        (self.new / "requirements.txt").write_text("changed")
+        with self.assertRaisesRegex(RuntimeError, "依赖清单"):
+            d.previous_env(self.new)
 
     def test_probe_does_not_switch_sites_or_install_a_service(self):
         with patch.object(d, "old_routes", return_value={}), \

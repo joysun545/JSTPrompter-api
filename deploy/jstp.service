@@ -20,6 +20,7 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=OMP_NUM_THREADS=2
 Environment=MKL_NUM_THREADS=2
 Environment=OPENBLAS_NUM_THREADS=1
+Environment=MALLOC_ARENA_MAX=2
 EnvironmentFile=/etc/jstp/secret.env
 EnvironmentFile=-/etc/jstp/options.env
 ExecStart=/opt/jstp/current/venv/bin/python -B server.py

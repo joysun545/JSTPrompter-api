@@ -103,13 +103,26 @@ def render(ipv6, tls):
     return body
 
 
-def request(host, uri, *, prepare=False):
-    # Every deployment probe starts without browser credentials or cookies.
+def request(host, uri, *, prepare=False, guest=None, data=None):
+    # The streaming check uses its own throwaway guest, never a browser cookie.
     cmd = ["curl", "-q", "--noproxy", "*", "-sS", "--connect-timeout", "5",
            "--max-time", "890" if prepare else "12", "--resolve", f"{host}:443:127.0.0.1",
            "-w", "%{http_code}", f"https://{host}{uri}"]
     if prepare:
         cmd += ["-H", "Origin: " + ORIGIN, "-H", "Content-Type: application/json", "-d", "{}"]
+    if guest is not None:
+        jar = guest / "cookies"
+        cmd += ["-c", jar]
+        if jar.exists():
+            cmd += ["-b", jar]
+    if data is not None:
+        cmd += ["-H", "Origin: " + ORIGIN, "-H", "Sec-Fetch-Site: same-origin"]
+        if isinstance(data, bytes):
+            packet = guest / "packet"
+            packet.write_bytes(data)
+            cmd += ["-H", "Content-Type: application/octet-stream", "--data-binary", "@" + str(packet)]
+        else:
+            cmd += ["-H", "Content-Type: application/json", "-d", json.dumps(data)]
     output = run(*cmd, capture=True)
     return int(output[-3:]), output[:-3]
 
@@ -204,7 +217,22 @@ def workspace():
     atomic(CONF / "proxy-key.inc", f"proxy_set_header X-JSTP-Key {key};\n")
 
 
-def stage():
+def previous_env(release):
+    # Reuse is opt-in. Never run pip install or alter the working runtime.
+    old = CURRENT.resolve()
+    require(CURRENT.is_symlink() and old.parent == APP / "releases" and old != release
+            and re.fullmatch("[0-9a-f]{40}", old.name) and (old / ".ready").read_text().strip() == old.name,
+            "没有已验收的旧版本，请使用标准安装。")
+    require((old / "requirements.txt").read_bytes() == (release / "requirements.txt").read_bytes(),
+            "依赖清单已变更，请使用标准安装。")
+    source = (old / "venv").resolve()
+    require(source.name == "venv" and source.parent.parent == APP / "releases"
+            and (source / "bin/python").is_file() and (source / "pyvenv.cfg").is_file(),
+            "原运行环境不在有效发布目录内。")
+    return source
+
+
+def stage(reuse_venv=False):
     def git(*args):
         return run("git", "-C", ROOT, *args, capture=True)
     require(not git("status", "--porcelain"), "请从未修改的 Git 检出目录部署。")
@@ -220,19 +248,27 @@ def stage():
         archive.seek(0)
         run("tar", "-xf", "-", "--no-same-owner", "-C", release, stdin=archive)
     env = release / "venv"
-    env.mkdir()
-    shutil.chown(env, "jstp", "jstp")
 
     def as_app(*args):
         run("runuser", "-u", "jstp", "--", "env", "-i", "PATH=/usr/bin:/bin",
             "HOME=" + str(STATE), "LANG=C.UTF-8", "PYTHONDONTWRITEBYTECODE=1",
             "OMP_NUM_THREADS=2", "OPENBLAS_NUM_THREADS=1", *args, cwd=release)
-    as_app(sys.executable, "-m", "venv", env)
     py = env / "bin/python"
-    pip = [py, "-m", "pip", "install", "--disable-pip-version-check", "--no-cache-dir", "--timeout", "120"]
-    as_app(*pip, "--upgrade", "pip", "wheel", "setuptools<81")
-    as_app(*pip, "torch==2.8.0", "torchaudio==2.8.0", "--index-url", "https://download.pytorch.org/whl/cpu")
-    as_app(*pip, "-r", "requirements.txt")
+    if reuse_venv:
+        source = previous_env(release)
+        env.symlink_to(source)
+        print("复用现有 Python 依赖，不会修改原环境。请保留", source)
+        as_app(py, "-c", "from importlib.metadata import version; "
+               "assert version('funasr')=='1.4.29' and "
+               "all(version(p).split('+')[0]=='2.8.0' for p in ('torch','torchaudio'))")
+    else:
+        env.mkdir()
+        shutil.chown(env, "jstp", "jstp")
+        as_app(sys.executable, "-m", "venv", env)
+        pip = [py, "-m", "pip", "install", "--disable-pip-version-check", "--no-cache-dir", "--timeout", "120"]
+        as_app(*pip, "--upgrade", "pip", "wheel", "setuptools<81")
+        as_app(*pip, "torch==2.8.0", "torchaudio==2.8.0", "--index-url", "https://download.pytorch.org/whl/cpu")
+        as_app(*pip, "-r", "requirements.txt")
     as_app(py, "-m", "pip", "check")
     as_app(py, "-c", "import torch, torchaudio; assert torch.version.cuda is None")
     as_app(py, "-m", "unittest", "discover", "-s", "tests")
@@ -308,6 +344,60 @@ def restore(previous):
     print("已恢复上次部署前的版本和站点状态，台词、录像与证书保留。")
 
 
+def check_stream(instance):
+    """Use the real HTTPS route and multiple requests, including pause and stop."""
+    with tempfile.TemporaryDirectory(prefix="jstp-check-") as tmp:
+        def send(stage, uri, data=None, expected=200):
+            code, raw = request(HOST, uri, guest=Path(tmp), data=data)
+            require(code == expected, f"跟读验收失败，{stage} HTTP {code}。请查看 jstp 服务日志。")
+            try:
+                answer = json.loads(raw)
+            except ValueError:
+                raise RuntimeError(f"跟读验收失败，{stage} 未返回 JSON。") from None
+            require(isinstance(answer, dict) and not answer.get("error"), f"{stage} 响应错误。")
+            return answer
+
+        def same_instance():
+            require(instance and send("服务实例检查", "/api/health").get("instance") == instance,
+                    "模型准备或音频推理期间服务实例发生变化，请检查内存和服务日志。")
+
+        same_instance()
+        lines = ["清晨的风", "吹过树梢"]
+        sid = send("开始", "/api/speech/start", {"lines": lines, "alignmentLines": lines}, 201).get("id")
+        require(isinstance(sid, str) and re.fullmatch("[0-9a-f]{32}", sid), "无有效语音会话。")
+        path = "/api/speech/" + sid
+        durations = []
+        try:
+            # Same packet size and cadence as the worklet, with a pause and
+            # resumed input. This is a liveness check, not an accuracy score.
+            first = time.monotonic()
+            for seq in range(18):
+                pcm = bytes(6400) if 6 <= seq < 12 else b"\x00\x08\x00\xf8"*1600
+                time.sleep(max(0, first + (seq+1)*0.2 - time.monotonic()))
+                frame = send(f"音频包 {seq}", path + f"/audio?seq={seq}", pcm)
+                require(frame.get("seq") == seq and frame.get("audio_samples") == (seq+1)*3200
+                        and frame.get("inference_update") is (seq % 3 == 2)
+                        and frame.get("endpoint") is (seq == 11), f"语音分包或停顿检查失败，序号 {seq}。")
+                if frame["inference_update"]:
+                    elapsed = frame.get("inference_ms")
+                    require(isinstance(elapsed, (int, float)) and elapsed >= 0, "缺少推理耗时。")
+                    durations.append(elapsed)
+        except BaseException:
+            try:
+                send("清理", path + "/stop", {})
+            except Exception:
+                pass
+            raise
+        final = send("收尾", path + "/stop", {})
+        require(final.get("final") and final.get("inferred_samples") == 57600
+                and final.get("discarded_samples") == 0, "提词器尾包检查失败。")
+        same_instance()
+        require(send("语音就绪检查", "/api/speech/status").get("ready"), "推理结束后模型未保持就绪。")
+        print("跟读验收通过，18 包、6 个推理窗口、停顿、恢复和收尾，耗时 ms", durations)
+        if max(durations[1:]) >= 600:
+            print("注意，预热后存在耗时达到 600 ms 的窗口，请核查服务器负载。")
+
+
 def verify(before):
     for _ in range(25):
         try:
@@ -329,15 +419,19 @@ def verify(before):
     require(status == 200 and json.loads(body) == [], "未通过新访客录像隔离检查。")
     print("准备 FunASR CPU 模型，首次会下载权重，请保持连接。", flush=True)
     status, body = request(HOST, "/api/speech/prepare", prepare=True)
-    require(status == 200 and json.loads(body).get("ready"), "模型加载失败，查看 journalctl -u jstp。")
+    require(status == 200 and json.loads(body).get("ready"),
+            f"模型加载失败，HTTP {status}，查看 journalctl -u jstp。")
+    check_stream(health.get("instance"))
+    run("systemctl", "show", "jstp", "-p", "NRestarts", "-p", "MemoryCurrent",
+        "-p", "MemoryPeak", "-p", "MemoryMax")
     require(before == old_routes(), "其他站点返回状态发生变化。")
-    print("PASS  HTTPS 免登录、主页、访客录像隔离、FunASR 加载及原站入口检查通过。")
+    print("PASS  HTTPS 免登录、主页、访客录像隔离、FunASR 连续推理及原站入口检查通过。")
 
 
-def install(site, ipv6, before):
+def install(site, ipv6, before, *, reuse_venv=False):
     require(not (CONF / "pending.json").exists(), "有未完成的部署，请先 rollback。")
     workspace()
-    release = stage()
+    release = stage(reuse_venv=reuse_venv)
     if CURRENT.resolve() == release and site.exists() and UNIT.exists():
         print("当前已是此版本，仅进行验收。")
         verify(before)
@@ -380,7 +474,7 @@ def probe(before):
         "--property=NoNewPrivileges=yes", "--property=RuntimeMaxSec=1200",
         "--setenv=HOME=/var/lib/jstp", "--setenv=MODELSCOPE_CACHE=/var/lib/jstp/models",
         "--setenv=XDG_CACHE_HOME=/var/lib/jstp/cache", "--setenv=OMP_NUM_THREADS=2",
-        "--setenv=MKL_NUM_THREADS=2", "--setenv=OPENBLAS_NUM_THREADS=1",
+        "--setenv=MKL_NUM_THREADS=2", "--setenv=OPENBLAS_NUM_THREADS=1", "--setenv=MALLOC_ARENA_MAX=2",
         release / "venv/bin/python", "-B", "-m", "deploy.probe")
     require(before == old_routes(), "原站入口响应发生变化，请先核查服务器。")
     print("PASS  模型试跑完成，原站入口检查通过，提词器网站尚未开放。")
@@ -389,7 +483,10 @@ def probe(before):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("check", "probe", "install", "verify", "rollback"))
+    parser.add_argument("--reuse-venv", action="store_true", help="升级时复用已安装的同版本依赖")
     args = parser.parse_args()
+    if args.reuse_venv and args.action != "install":
+        parser.error("--reuse-venv 仅用于 install")
     require(os.geteuid() == 0, "请在服务器上使用 root 运行。")
     os.umask(0o022)
     with open("/run/lock/jstp-deploy.lock", "a") as lock:
@@ -403,7 +500,7 @@ def main():
             return
         plan = preflight()
         if args.action == "install":
-            install(*plan)
+            install(*plan, reuse_venv=args.reuse_venv)
         elif args.action == "probe":
             probe(plan[-1])
         elif args.action == "verify":

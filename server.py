@@ -53,6 +53,9 @@ class StudioServer(ThreadingHTTPServer):
         if len(proxy_key) < 32 or not proxy_key.isascii() or not proxy_key.isalnum():
             raise ValueError("JSTP_PROXY_KEY requires at least 32 ASCII letters or digits")
         self.proxy_key = proxy_key
+        # Changes on each service start. Never use this public diagnostic tag
+        # for authentication, session routing or guest workspace selection.
+        self.instance = secrets.token_hex(8)
         self.started_at = time.time()
         self.data = Path(data)
         self._stores = weakref.WeakValueDictionary()
@@ -90,6 +93,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def end_headers(self):
+        self.send_header("X-JSTP-Instance", self.server.instance)
         if getattr(self, "issue_cookie", None):
             self.send_header("Set-Cookie", f"{COOKIE}={self.issue_cookie}; Path=/; "
                              "Max-Age=31536000; Secure; HttpOnly; SameSite=Lax")
@@ -240,7 +244,8 @@ class Handler(BaseHTTPRequestHandler):
         get = m in ("GET", "HEAD")
         if p == "/api/health" and get:
             self.guest_folder(bootstrap=True)
-            return self.reply({"app": IDENTITY, "version": VERSION, "access": "guest"})
+            return self.reply({"app": IDENTITY, "version": VERSION, "access": "guest",
+                               "instance": s.instance})
         if p == "/api/speech/status" and get:
             return self.reply(s.funasr.status())
         if p == "/api/speech/prepare" and m == "POST":
@@ -316,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "note": "本次服务启动后的语音记录。" if current else "历史语音记录，不代表本次摄像头或录制已启动。"}
                 except (OSError, ValueError):
                     latest = {"error": "最近一次语音记录读取失败。"}
-            return self.reply({"version": VERSION, "server": s.funasr.status(),
+            return self.reply({"version": VERSION, "server": s.funasr.status(), "instance": s.instance,
                                "latest_speech": latest,
                                "latest_speech_info": latest_info})
         if p == "/api/speech/start" and m == "POST":
@@ -357,7 +362,7 @@ def main():
     if not data.is_absolute() or data.resolve().is_relative_to(WEB):
         raise SystemExit("JSTP_DATA_DIR must be an absolute directory outside web/")
     with StudioServer(data, os.environ.pop("JSTP_PROXY_KEY", "")) as server:
-        print(f"JoySun Teleprompter {VERSION} serving {HOST} on loopback port {PORT}", flush=True)
+        print(f"JoySun Teleprompter {VERSION} serving {HOST} on loopback port {PORT} instance={server.instance}", flush=True)
         try:
             signal.signal(signal.SIGTERM, signal.default_int_handler)
             server.serve_forever()

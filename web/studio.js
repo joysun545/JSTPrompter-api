@@ -29,6 +29,9 @@ async function api(path, method = 'GET', data) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
+  const stage = { '/api/health':'health', '/api/speech/status':'status',
+    '/api/diagnostics/latest':'diagnostics' }[path];
+  if (stage) return follower.transport.request(stage,path,init);
   const res = await fetch(path, init);
   const json = await res.json();
   if (!res.ok) throw new Error(json.error || '服务请求失败。');
@@ -217,9 +220,7 @@ function updateMedia(s) {
     phase === 'starting' ||
     phase === 'stopping' ||
     phase === 'cancelling' ||
-    pendingMedia ||
-    playPending ||
-    !current;
+    (!s.recording && (pendingMedia || playPending || !current));
   $('record').classList.toggle('rec', s.recording);
   if (phase !== 'counting')
     $('recordLabel').textContent =
@@ -290,8 +291,10 @@ follower = new SpeechFollower({
   onTranscript: (text) => {
     $('transcript').textContent = text;
   },
-  onStatus: (text) => {
+  onStatus: (text, {interrupted=false}={}) => {
     $('speechStatus').textContent = text;
+    if (interrupted && media.snapshot().recording && !media.getLifecycleDiagnostics?.().disposed)
+      notify('跟读已暂停，录像仍在继续。'+text, true);
     workflow?.releaseInactiveLayout?.();
     if (
       prompt?.snapshot().mode === 'speech' &&
@@ -322,14 +325,13 @@ async function prepareSpeech(signal) {
     const timer=setTimeout(()=>abort.abort(),90000);
     speechPreparation=(async()=>{
       try {
-        const response=await fetch('/api/speech/prepare',{method:'POST',cache:'no-store',signal:abort.signal});
-        const result=await response.json();
-        $('speechStatus').textContent=result.message || result.error || '语音状态已更新';
-        if(!response.ok || !result.loaded)throw new Error(result.error || result.message || '语音模型尚未就绪。');
+        const result=await follower.transport.request('prepare','/api/speech/prepare',{signal:abort.signal});
+        $('speechStatus').textContent=result.message || '语音模型已加载。';
         return result;
       } catch(error) {
-        $('speechStatus').textContent=error.name==='AbortError'?'语音准备超时，可稍后重试；录像设备仍可使用。':error.message;
-        throw error;
+        const failure=error.name==='AbortError'?new Error('语音准备超时，可稍后重试。录像设备仍可使用。'):error;
+        $('speechStatus').textContent=failure.message;
+        throw failure;
       } finally {clearTimeout(timer);speechPreparation=null;}
     })();
   }
@@ -366,6 +368,9 @@ async function togglePlay() {
 }
 async function recordToggle() {
   if (['preparing','counting'].includes(phase)) {workflow.cancelStart();return;}
+  // A manual retry of speech can still be waiting for model startup. Stopping
+  // a running take must cancel that wait rather than disabling the Save path.
+  if (phase === 'idle' && media.snapshot().recording) return workflow.stopRecording();
   if (phase !== 'idle' || playPending || pendingMedia || (modePending && !media.snapshot().recording)) return;
   if (!current) throw new Error('请先选择台词。');
   return workflow.toggleRecord({title:current.title,countdown:Number($('countdown').value)});
@@ -787,7 +792,7 @@ bind('exportDiagnostics','click',async()=>{
       alignmentLines:prompt.snapshot().alignmentLines,displayLines:prompt.snapshot().lines,
       displayMaxChars:prompt.snapshot().displayMaxChars,displayMaxCharsPolicy:'whole_word_target',
       layout:prompt.snapshot().layout},
-    errors:runtimeErrors.slice(),server};
+    speechTransport:follower.transport.diagnostics(),errors:runtimeErrors.slice(),server};
   const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));
   const link=document.createElement('a');link.href=url;link.download='JoySun_V04310_Workbench_'+Date.now()+'.json';
   document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);

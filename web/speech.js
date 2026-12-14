@@ -1,8 +1,105 @@
-async function request(url, options = {}) {
-  const response = await fetch(url, {method: "POST", cache: "no-store", ...options});
-  const info = await response.json();
-  if (!response.ok) throw new Error(info.error || info.detail || info.message || "语音服务暂时不可用。");
-  return info;
+const operations = {
+  health:"连接工作台", diagnostics:"获取运行记录", status:"查询语音状态",
+  prepare:"准备语音模型", start:"启动跟读", audio:"发送跟读音频", seek:"定位跟读行", stop:"结束跟读"
+};
+const explanations = {
+  html:"服务返回了 HTML 页面，未收到有效的接口数据。",
+  invalid_json:"服务返回的数据不完整或格式错误。",
+  network:"网络连接中断，请检查网络和服务状态。",
+  protocol:"语音服务返回的数据与当前请求不匹配。",
+  sequence:"语音服务返回的音频序号不一致，已暂停跟读。",
+  finalization:"语音服务未能完成尾包识别。",
+  not_ready:"语音模型尚未准备好，请稍后重试。",
+  http:"服务暂时无法完成请求，请稍后重试。"
+};
+
+// Keep only bounded metadata. In particular, never copy a URL, a speech session
+// ID, an exception string, a transcript or the response body into this trace.
+class SpeechTransport {
+  constructor() {
+    this.events=[];
+    this.instance=null;
+    this.instanceChanges=[];
+    this.lastAudio=null;
+  }
+
+  diagnostics() {
+    return {instance:this.instance,instanceChanges:this.instanceChanges.slice(),
+      lastAudio:this.lastAudio,events:this.events.slice()};
+  }
+
+  async request(stage,url,options={},seq=null,attempt=1) {
+    const event={time:Date.now(),stage,seq,attempt,status:null,instance:null};
+    let problem=null;
+    try {
+      const response=await fetch(url,{method:"POST",cache:"no-store",...options});
+      event.status=response.status ?? null;
+      const instance=response.headers?.get("X-JSTP-Instance");
+      if(typeof instance==="string" && /^[0-9a-f]{16}$/i.test(instance)) {
+        if(this.instance && this.instance!==instance) {
+          this.instanceChanges.push({time:Date.now(),stage,from:this.instance,to:instance});
+          if(this.instanceChanges.length>12)this.instanceChanges.shift();
+        }
+        event.instance=this.instance=instance;
+      }
+      const type=response.headers?.get("Content-Type")?.split(";")[0].trim().toLowerCase();
+      event.contentType=["text/html","application/json","application/problem+json"].includes(type)
+        ? type : type ? "other" : null;
+      let data;
+      if(type==="text/html") problem="html";
+      else {
+        try {
+          if(response.text) {
+            const body=await response.text();
+            if(/^\s*</.test(body))problem="html";
+            else data=JSON.parse(body);
+          } else data=await response.json();
+        } catch(error) {
+          if(error.name!=="SyntaxError")throw error;
+          problem="invalid_json";
+        }
+      }
+      if(!problem) {
+        if(!response.ok)problem="http";
+        else if(!data || typeof data!=="object" || Array.isArray(data))problem="invalid_json";
+        else if(stage==="prepare" && !data.loaded)problem="not_ready";
+        else if(stage==="start" && (typeof data.id!=="string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(data.id)))problem="protocol";
+        else if(stage==="audio" && data.seq!==undefined && data.seq!==seq)problem="sequence";
+        else if(stage==="audio" && data.seq===undefined && !Number.isInteger(data.display_line_index))problem="protocol";
+        else if(stage==="seek" && !Number.isInteger(data.display_line_index))problem="protocol";
+        else if(stage==="stop" && data.error)problem="finalization";
+        else if(stage==="stop" && !data.final)problem="protocol";
+      }
+      // The backend has already closed the session even if its final decode
+      // failed. Retire its ID normally and never submit that stop a second time.
+      if(!problem || problem==="finalization")return data;
+    } catch(error) {
+      if(error.name==="AbortError" || options.signal?.aborted) {
+        problem="aborted";
+        throw error;
+      }
+      problem="network";
+      // An uncertain delivery may be retried once with exactly the same PCM
+      // and sequence. Receiving HTTP/JSON errors must never enter this branch.
+      if(error instanceof TypeError && (!event.status || event.status<400))
+        throw new TypeError(operations[stage]+"失败，"+explanations.network);
+    } finally {
+      event.elapsedMs=Math.max(0,Date.now()-event.time);
+      event.result=problem || "ok";
+      if(stage==="audio" && !problem)this.lastAudio={...event,packets:seq+1};
+      else {
+        if(["audio","seek","stop"].includes(stage) && this.lastAudio)event.lastAudio=this.lastAudio;
+        if(stage==="start" && !problem)this.lastAudio=null;
+        this.events.push(event);
+        if(this.events.length>48)this.events.shift();
+      }
+    }
+    const status=event.status ? "（HTTP "+event.status+"）" : "";
+    const detail=event.status===429 ? "请求过于频繁，请稍后重试。" :
+      [404,410].includes(event.status) && ["audio","seek","stop"].includes(stage)
+        ? "语音会话已失效，请重新开始提词。" : explanations[problem];
+    throw new Error(operations[stage]+"失败"+status+"，"+detail);
+  }
 }
 
 const STOP_TIMEOUT_MS = 15000;
@@ -19,6 +116,7 @@ function deadline(promise, milliseconds, message) {
 
 export class SpeechFollower {
   constructor({onMatch=()=>{},onProgress=()=>{},onStatus=()=>{},onTranscript=()=>{}}={}) {
+    this.transport=new SpeechTransport();
     this.onMatch=onMatch; this.onProgress=onProgress; this.onStatus=onStatus;
     this.onTranscript=onTranscript; this.generation=0; this.session=null; this.running=false;
   }
@@ -56,7 +154,7 @@ export class SpeechFollower {
       await context.audioWorklet.addModule(new URL("./speech-worklet.js",import.meta.url));
       if (generation!==this.generation) return;
       if (context.sampleRate!==16000) throw new Error("浏览器无法创建16kHz语音通道，请使用Edge或Chrome。");
-      const started=await request("/api/speech/start", {
+      const started=await this.transport.request("start","/api/speech/start", {
         headers: {"Content-Type":"application/json"},signal:session.abort.signal,
         body: JSON.stringify({lines,startIndex,...(Array.isArray(alignmentLines)?{alignmentLines}:{}),capture:{
           contextSampleRate:context.sampleRate,trackLabel:track.label || "",
@@ -170,7 +268,7 @@ export class SpeechFollower {
       const item=session.queue.shift();
       let result;
       if(item.type==="seek") {
-        result=await request("/api/speech/"+session.id+"/seek",{
+        result=await this.transport.request("seek","/api/speech/"+session.id+"/seek",{
           headers:{"Content-Type":"application/json"},signal:session.abort.signal,
           body:JSON.stringify({lineIndex:item.index})
         });
@@ -180,24 +278,30 @@ export class SpeechFollower {
       } else {
         const options={body:item.body,headers:{"Content-Type":"application/octet-stream"},signal:session.abort.signal};
         const url="/api/speech/"+session.id+"/audio?seq="+session.seq;
-        try { result=await request(url,options); }
+        try { result=await this.transport.request("audio",url,options,session.seq); }
         catch(error) {
           if(!(error instanceof TypeError)||session.abort.signal.aborted)throw error;
           // The server replays an already accepted sequence without inference.
-          result=await request(url,options);
+          result=await this.transport.request("audio",url,options,session.seq,2);
         }
-        if(Number.isInteger(result.seq) && result.seq!==session.seq)throw new Error('语音服务返回的音频序号不一致，已暂停跟读。');
         session.seq++;
       }
       this.deliver(session,result);
+      if(item.type==="audio" && this.session===session) {
+        const progress=session.readingProgress?.value;
+        Object.assign(this.transport.lastAudio,{displayIndex:session.displayIndex,
+          cursor:progress?.cursor ?? null,lineIndex:progress?.line_index ?? null,
+          rawCharCount:progress?.raw_char_count ?? null,inference:result.inference_update===true});
+      }
     }
   }
 
   async fail(session,reason) {
-    if(this.session!==session)return;
+    if(this.session!==session || session.failed)return;
+    session.failed=true;
     this.generation++;
     await this.stopSession(session,true);
-    if(!this.session)this.onStatus(reason);
+    if(!this.session)this.onStatus(reason,{interrupted:true});
   }
 
   async closeRemote(session) {
@@ -207,7 +311,7 @@ export class SpeechFollower {
     const controller=new AbortController();
     const timer=setTimeout(()=>controller.abort(),2500);
     try {
-      return await request("/api/speech/"+id+"/stop",{signal:controller.signal,keepalive:true});
+      return await this.transport.request("stop","/api/speech/"+id+"/stop",{signal:controller.signal,keepalive:true});
     } finally { clearTimeout(timer); }
   }
 
@@ -234,11 +338,11 @@ export class SpeechFollower {
             session.node?.disconnect();
             await this.drain(session);
             if(session.id) {
-              const result=await request("/api/speech/"+session.id+"/stop",{
+              const result=await this.transport.request("stop","/api/speech/"+session.id+"/stop",{
                 signal:session.abort.signal,keepalive:true
               });
               session.id=null;
-              if(result.error)throw new Error("FunASR 收尾失败："+result.error);
+              if(result.error)throw new Error(explanations.finalization);
               this.deliver(session,result,{final:true});
             }
           })(),STOP_TIMEOUT_MS,"语音停止等待超时，已释放跟读通道。" );

@@ -1,10 +1,15 @@
 """No-login guest tests via a trusted loopback proxy. No model download."""
+import contextlib
 import http.client
+import io
 import json
 import secrets
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
+
+from deploy import jstp
 
 from server import HOST, IDENTITY, VERSION, StudioServer
 
@@ -69,7 +74,10 @@ class ServerTests(unittest.TestCase):
 
     def test_trusted_proxy_and_static_scope(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
-        self.assertEqual(self.request("/api/health"), {"app": IDENTITY, "version": VERSION, "access":"guest"})
+        self.assertEqual(self.request("/api/health"), {"app": IDENTITY, "version": VERSION, "access":"guest",
+                                                       "instance": self.server.instance})
+        self.assertRegex(self.server.instance, "^[0-9a-f]{16}$")
+        self.assertEqual(self.response["X-JSTP-Instance"], self.server.instance)
         self.assertEqual(self.response["Referrer-Policy"], "same-origin")
         for field in self.headers:
             self.request("/api/scripts", headers={field: None}, status=403)
@@ -148,6 +156,32 @@ class ServerTests(unittest.TestCase):
         self.request("/api/videos/" + take["id"], "DELETE")
         self.request(video, status=404)
 
+    def test_deployment_stream_across_http_threads_uses_one_model_worker(self):
+        model_threads = []
+        class Model:
+            def __init__(self, **kwargs):
+                model_threads.append(threading.current_thread())
+
+            def generate(self, **kwargs):
+                model_threads.append(threading.current_thread())
+                return []
+
+        self.server.funasr.model_factory = Model
+        self.request("/api/speech/prepare", "POST", {})
+        def request(host, uri, *, guest, data=None):
+            code = 201 if uri == "/api/speech/start" else 200
+            info = self.request(uri, "GET" if data is None else "POST", data, status=code)
+            return code, json.dumps(info)
+
+        with patch.object(jstp, "request", side_effect=request), patch.object(jstp.time, "sleep"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            jstp.check_stream(self.server.instance)
+        self.assertEqual(len(model_threads), 9)  # load, 6 windows, endpoint, stop
+        self.assertEqual(len(set(model_threads)), 1)
+        self.assertFalse(self.server.funasr.sessions)
+        self.server.funasr.close()
+        self.assertFalse(model_threads[0].is_alive())
+
     def test_streaming_and_export_no_local_paths(self):
         class Model:
             def generate(self, *, input, cache, is_final, **kwargs):
@@ -180,6 +214,8 @@ class ServerTests(unittest.TestCase):
         self.request(path + "/stop", "POST", headers=other, status=404)
         self.assertIsNone(self.request("/api/diagnostics/latest", headers=other)["latest_speech"])
         latest = self.request("/api/diagnostics/latest")
+        self.assertEqual(latest["instance"], self.server.instance)
+        self.assertEqual(self.response["X-JSTP-Instance"], self.server.instance)
         self.assertTrue(latest["latest_speech_info"]["current_process"])
         self.assertEqual(latest["latest_speech"]["audio_samples"], 12800)
         self.assertNotIn("runtime", latest["latest_speech"])

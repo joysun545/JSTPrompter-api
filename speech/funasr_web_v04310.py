@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import asdict
 import hashlib
@@ -41,6 +42,26 @@ ENDPOINT_SILENCE_SECONDS = 1.2
 ENDPOINT_SILENCE_SAMPLES = int(SAMPLE_RATE * ENDPOINT_SILENCE_SECONDS)
 ENDPOINT_LOW_RMS = 0.007
 SPEECH_ON_RMS = 0.012
+
+# torch serialization defaults are process-wide. Only this module loads model
+# weights in the service. Test factories do not need torch or the model cache.
+_checkpoint_lock = threading.Lock()
+
+
+def _cpu_model(**params):
+    from funasr import AutoModel
+    from torch.utils.serialization import config
+
+    # FunASR 1.4.29 calls torch.load(path, map_location=...) without an mmap
+    # override. Map the zip-format checkpoint while it copies into the original
+    # FP32 module. Do not retry a failed load by allocating a full RAM copy.
+    with _checkpoint_lock, config.patch("load.mmap", True):
+        if not config.load.mmap:
+            raise RuntimeError("PyTorch mmap unavailable")
+        print("JSTP model load: mmap enabled", flush=True)
+        model = AutoModel(**params)
+    print("JSTP model load: ready", flush=True)
+    return model
 
 
 def pipeline_config():
@@ -141,6 +162,9 @@ class FunASRWebService:
     def __init__(self, model_factory=None, diagnostics_dir=None, *, presentation_active=True, terminal_paint_active=True, resume_handoff_active=True):
         self.lock = threading.RLock()
         self.inference_lock = threading.RLock()
+        # The HTTP handler changes with each packet. Keep native inference
+        # and its thread-local scratch space on one long-lived thread.
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jstp-asr")
         self.presentation_active = bool(presentation_active)
         self.terminal_paint_active = bool(terminal_paint_active)
         self.resume_handoff_active = bool(resume_handoff_active)
@@ -219,15 +243,11 @@ class FunASRWebService:
                 raise FunASRError(503, "语音模型正在加载，请稍后重试。")
             self.loading, self.load_error = True, None
         try:
-            factory = self.model_factory
-            if factory is None:
-                # Heavy/native dependencies must not prevent camera/recording
-                # or the HTTP application from starting.
-                from funasr import AutoModel
-                factory = AutoModel
+            factory = self.model_factory or _cpu_model
             config = pipeline_config()
-            model = factory(model=config["model"], device=config["device"], disable_update=True,
-                            ncpu=2, trust_remote_code=False, disable_pbar=True)
+            model = self._worker.submit(
+                factory, model=config["model"], device=config["device"], disable_update=True,
+                ncpu=2, trust_remote_code=False, disable_pbar=True).result()
             with self.lock:
                 if self.closed:
                     raise FunASRError(503, "FunASR 服务已关闭。")
@@ -317,10 +337,11 @@ class FunASRWebService:
             with self.inference_lock:
                 waited = time.perf_counter() - wait_start
                 started = time.perf_counter()
-                result = self.model.generate(
+                result = self._worker.submit(
+                    self.model.generate,
                     input=samples.astype(np.float32) / 32768.0,
                     cache=session.model_cache, is_final=final,
-                    **inference_parameters())
+                    **inference_parameters()).result()
                 duration = time.perf_counter() - started
             if not result:
                 text = ""
@@ -704,5 +725,8 @@ class FunASRWebService:
             sessions = list(self.sessions.values())
         # stop serializes finalization with in-flight audio and all other model
         # calls. New requests cannot acquire/create sessions after closed=True.
-        for session in sessions:
-            self.stop(session.id, workspace=session.workspace)
+        try:
+            for session in sessions:
+                self.stop(session.id, workspace=session.workspace)
+        finally:
+            self._worker.shutdown(wait=True)
