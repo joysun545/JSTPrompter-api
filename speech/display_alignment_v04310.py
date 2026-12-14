@@ -9,6 +9,8 @@ from __future__ import annotations
 import copy
 import math
 
+from speech import complete_row_handoff
+
 from speech.display_alignment_v0439 import (
     DisplayFollowRecoveryBridge as _OriginalBridge, DisplayLayout, DisplayMatcherView,
     ShortEvidenceCueControllerV0423,
@@ -274,16 +276,82 @@ class ResumeRowProjection(ResumePresentationProjection):
         return super().stop(bridge, reason)
 
 
+class CompleteRowProjection(ResumeRowProjection):
+    """Keep reread receipts separate from the forward-only recovery ledger."""
+    def __init__(self):
+        super().__init__()
+        self.prefix = None
+        self.completions = 0
+        self.last_completion = None
+        self.completion_failure = None
+
+    def after(self, legacy_cue, bridge, *, now, rms, event=None, endpoint=False):
+        release = self._release_pending
+        base = super().after(legacy_cue, bridge, now=now, rms=rms, event=event, endpoint=endpoint)
+        pending, self.prefix = self.prefix, None
+        if release or self.completion_failure or not base or not pending and base['action'] != 'epoch_reset':
+            return base
+        saved = vars(self).copy()
+        try:
+            self.prefix, proof = complete_row_handoff.offer(
+                self, bridge, legacy_cue, base, pending, now=now, rms=rms, event=event, endpoint=endpoint)
+            if not proof:
+                return base
+            self._lead = copy.deepcopy(proof)
+            self._visible = proof['read_row']
+            self._release_pending = True
+            frame = self._make_frame(bridge, proof['guide'], action='grant', changed=True)
+            frame['handoff'] = {k:copy.deepcopy(proof[k]) for k in
+                                ('kind','proof_id','prior_event_id','boundary','prefix_cursor')}
+            self._frame = copy.deepcopy(frame)
+            self.last_completion = proof
+            self.completions += 1
+            return frame
+        except Exception:
+            self.__dict__.update(saved)
+            self.completion_failure = 'complete_row_failed_closed'
+            return base
+
+    def stop(self, bridge, reason='explicit_stop'):
+        self.prefix = None
+        return super().stop(bridge, reason)
+
+
 class DisplayFollowRecoveryBridge(_OriginalBridge):
-    def __init__(self, *args, resume_handoff_active=True, **kwargs):
+    def __init__(self, *args, resume_handoff_active=True, complete_row_active=True, **kwargs):
         super().__init__(*args, **kwargs)
         if self._presentation_requested and resume_handoff_active:
-            self.presentation_projection = ResumeRowProjection()
+            self.presentation_projection = CompleteRowProjection() if complete_row_active else ResumeRowProjection()
 
     def _validate(self, frame, cue, event, endpoint, *, now):
         if not isinstance(frame, dict) or 'handoff' not in frame:
             return super()._validate(frame, cue, event, endpoint, now=now)
         p = self.presentation_projection
+        if isinstance(p, CompleteRowProjection) and frame['handoff'].get('kind') == complete_row_handoff.KIND:
+            proof, prior = p.last_completion, self.last_presentation
+            guide = cue.display_line_index
+            progress = self.last_reading_progress
+            if not proof or not prior or not event or endpoint or not _prepared_only(cue):
+                return False
+            expected = p._make_frame(self, guide, action='grant', changed=True)
+            expected['handoff'] = {k:proof[k] for k in
+                                   ('kind','proof_id','prior_event_id','boundary','prefix_cursor')}
+            return bool(frame == expected == p._frame and p._lead == proof
+                        and not p._stopped and not p._failure and not p.completion_failure
+                        and not self._presentation_failure and p.ledger.active
+                        and prior['epoch'] == proof['epoch'] == frame['epoch']
+                        and prior['layout_hash'] == proof['layout_hash'] == frame['layout_hash']
+                        and prior['visible_index'] == proof['guide'] == guide
+                        and prior['cursor'] == proof['prefix_cursor'] < proof['boundary']
+                        and proof['read_row'] == frame['visible_index'] == guide+1
+                        and proof['boundary'] == self.matcher.ends[guide+1] == frame['cursor']
+                        and proof['reading_cursor'] == self.reading_cursor == progress['cursor']
+                        and proof['capture_time_sec'] == now and proof['event_id'] == list(event['event_id'])
+                        and _digest({k:v for k,v in proof.items() if k != 'proof_id'}) == proof['proof_id']
+                        and event['kind'] == 'window' and event['is_final'] is False
+                        and progress['fresh'] and progress['advanced'] and progress['line_index'] == guide+2
+                        and cue.fresh_match and cue.speech_active and not cue.trusted_match
+                        and not cue.resume_guard and cue.resume_confirmation_count == 2)
         if not isinstance(p, ResumeRowProjection) or not p.last_handoff:
             return False
         proof = p.last_handoff
@@ -315,6 +383,10 @@ class DisplayFollowRecoveryBridge(_OriginalBridge):
             'enabled':enabled, 'applied_count':p.handoff_count if enabled else 0,
             'last_application':copy.deepcopy(p.last_handoff) if enabled else None,
             'failure':p.handoff_failure if enabled else None}
+        if isinstance(p, CompleteRowProjection):
+            data['complete_row_handoff'] = {
+                'enabled':True, 'applied_count':p.completions,
+                'last_application':copy.deepcopy(p.last_completion), 'failure':p.completion_failure}
         return data
 
 
@@ -322,7 +394,7 @@ def make_display_core(alignment_lines, display_lines, start_index=0,
                       progress_epoch_prefix='reading', *, continuous_active=True,
                       ledger_factory=None, post_recovery_active=True,
                       presentation_active=True, terminal_paint_active=True,
-                      resume_handoff_active=True):
+                      resume_handoff_active=True, complete_row_active=True):
     layout = DisplayLayout(alignment_lines, display_lines)
     matcher = DisplayMatcherView(alignment_lines, display_lines, layout=layout,
                                  post_recovery_active=post_recovery_active,
@@ -335,7 +407,8 @@ def make_display_core(alignment_lines, display_lines, start_index=0,
     controller.display_line, controller.last_cursor = start_index, matcher.cursor
     bridge = DisplayFollowRecoveryBridge(display_lines, matcher, controller,
         progress_epoch_prefix=progress_epoch_prefix, presentation_active=presentation_active,
-        terminal_paint_active=terminal_paint_active, resume_handoff_active=resume_handoff_active)
+        terminal_paint_active=terminal_paint_active, resume_handoff_active=resume_handoff_active,
+        complete_row_active=complete_row_active)
     matcher._continuous_bridge = bridge
     values = str(progress_epoch_prefix).rsplit(':', 1)
     if len(values) == 2 and values[0] and values[1].isdigit():

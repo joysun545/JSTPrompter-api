@@ -99,12 +99,15 @@ def runtime_info():
 
 
 class Session:
-    def __init__(self, lines, start_index, capture=None, alignment_lines=None, *, presentation_active=True, terminal_paint_active=True, resume_handoff_active=True):
+    def __init__(self, lines, start_index, capture=None, alignment_lines=None, *,
+                 presentation_active=True, terminal_paint_active=True,
+                 resume_handoff_active=True, complete_row_active=True):
         if np is None:
             raise FunASRError(503, "NumPy 无法导入，语音跟读暂不可用；拍摄和录像仍可使用。")
         self.presentation_active = bool(presentation_active)
         self.terminal_paint_active = bool(terminal_paint_active)
         self.resume_handoff_active = bool(resume_handoff_active)
+        self.complete_row_active = bool(complete_row_active)
         self.id = secrets.token_hex(16)
         self.lines = list(lines)
         self.alignment_lines = list(alignment_lines) if alignment_lines is not None else None
@@ -141,7 +144,8 @@ class Session:
                 self.alignment_lines, self.lines, index,
                 progress_epoch_prefix=f"{self.id}:{self.seek_count}",
                 presentation_active=self.presentation_active,
-                terminal_paint_active=self.terminal_paint_active, resume_handoff_active=self.resume_handoff_active)
+                terminal_paint_active=self.terminal_paint_active, resume_handoff_active=self.resume_handoff_active,
+                complete_row_active=self.complete_row_active)
         else:
             # Preserve the existing contract for callers without a display map.
             self.matcher = WebTextAlignmentV043(self.lines)
@@ -159,7 +163,8 @@ class Session:
 
 
 class FunASRWebService:
-    def __init__(self, model_factory=None, diagnostics_dir=None, *, presentation_active=True, terminal_paint_active=True, resume_handoff_active=True):
+    def __init__(self, model_factory=None, diagnostics_dir=None, *, presentation_active=True,
+                 terminal_paint_active=True, resume_handoff_active=True, complete_row_active=True):
         self.lock = threading.RLock()
         self.inference_lock = threading.RLock()
         # The HTTP handler changes with each packet. Keep native inference
@@ -168,6 +173,7 @@ class FunASRWebService:
         self.presentation_active = bool(presentation_active)
         self.terminal_paint_active = bool(terminal_paint_active)
         self.resume_handoff_active = bool(resume_handoff_active)
+        self.complete_row_active = bool(complete_row_active)
         self.model_factory = model_factory
         self.model = None
         self.sessions = {}
@@ -211,7 +217,9 @@ class FunASRWebService:
                     "pipeline": pipeline_config(), "endpointSilenceMs": 1200,
                     "presentationEnabled": self.presentation_active,
                     "terminalPaintEnabled": self.terminal_paint_active,
-                    "resumeHandoffEnabled": self.resume_handoff_active}
+                    "resumeHandoffEnabled": self.resume_handoff_active,
+                    "completeRowHandoffEnabled": (self.presentation_active and self.resume_handoff_active
+                                                  and self.complete_row_active)}
 
     def prepare(self):
         """Load once, or raise a retryable 503 while another load is in progress.
@@ -303,7 +311,8 @@ class FunASRWebService:
         self._load()
         session = Session(lines, start_index, capture=capture, alignment_lines=alignment_lines,
                           presentation_active=self.presentation_active,
-                          terminal_paint_active=self.terminal_paint_active, resume_handoff_active=self.resume_handoff_active)
+                          terminal_paint_active=self.terminal_paint_active, resume_handoff_active=self.resume_handoff_active,
+                          complete_row_active=self.complete_row_active)
         session.workspace = workspace
         with self.lock:
             if self.closed:

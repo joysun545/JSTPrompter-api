@@ -12,9 +12,75 @@ const epochParts = value => {
     ? {session: match[1], seek, rebase} : null;
 };
 
-// Only the guarded row handoff may coincide with entering PREPARE_NEXT.
+const COMPLETE_ROW = 'verified_next_row_v1';
+
+// A complete row ends at the following row's cursor zero. Display only the
+// row just read. The progress validator and character painting are unchanged.
+function acceptsCompleteRow(value, result, previous, previousProgress, lines) {
+  const receipt = result.follow_recovery?.complete_row_handoff;
+  const proof = receipt?.last_application;
+  const h = value.handoff, identity = value.event_id, cue = result.controller;
+  const before = previousProgress?.value, progress = result.reading_progress;
+  if (!h || h.kind !== COMPLETE_ROW || !proof || proof.kind !== COMPLETE_ROW ||
+      receipt.enabled !== true || receipt.failure !== null ||
+      !Number.isSafeInteger(receipt.applied_count) || receipt.applied_count < 1 ||
+      proof.proof_id !== value.proof_id || h.proof_id !== proof.proof_id ||
+      eventKey(proof.event_id) !== eventKey(identity) ||
+      !Array.isArray(h.prior_event_id) || h.prior_event_id.length !== 5 ||
+      eventKey(h.prior_event_id) !== eventKey(proof.prior_event_id) ||
+      h.prior_event_id.some((v, i) => i !== 3 && v !== identity[i]) ||
+      !Number.isSafeInteger(h.prior_event_id[3]) || h.prior_event_id[3] < 0 ||
+      identity[3] - h.prior_event_id[3] !== 3 ||
+      proof.capture_time_sec !== result.capture_time_sec ||
+      !Number.isFinite(proof.capture_time_sec) || !Number.isFinite(proof.prior_capture_time_sec) ||
+      proof.prior_capture_time_sec < 0 ||
+      Math.abs(proof.capture_time_sec - proof.prior_capture_time_sec - 0.6) > 1e-6 ||
+      proof.guide !== value.base_line_index || proof.read_row !== value.visible_index ||
+      proof.epoch !== value.epoch || proof.layout_hash !== value.layout_hash ||
+      !previous || previous.leading || previous.epoch !== value.epoch ||
+      previous.seq !== result.seq - 1 || previous.visible_index !== proof.guide ||
+      before?.line_index !== proof.read_row || before.cursor !== h.prefix_cursor ||
+      proof.prefix_cursor !== h.prefix_cursor || progress.source !== 'committed' || progress.reset !== false ||
+      progress.line_index !== proof.read_row + 1 || progress.raw_char_count !== 0 ||
+      proof.reading_cursor !== value.cursor || h.boundary !== value.cursor ||
+      proof.boundary !== h.boundary || !Number.isSafeInteger(proof.start) || proof.start < 0 ||
+      proof.support !== h.boundary - proof.start || proof.support < 5 || proof.support > 7 ||
+      h.prefix_cursor - proof.start < 4 || before.raw_char_count !== h.prefix_cursor - proof.start ||
+      !Number.isSafeInteger(proof.witnesses) || proof.witnesses < 3 || proof.witnesses > proof.support)
+    return false;
+  const delta = result.asr_delta, event = result.asr_events[0];
+  const row = /^([\u3400-\u9fff]{5,7})[\p{P}\s]*$/u.exec(lines[proof.read_row])?.[1];
+  if (result.final !== false || result.endpoint !== false || result.asr_events.length !== 1 ||
+      result.controller_evidence_suppressed !== false ||
+      event.captured_samples !== 9600 || event.input_samples !== 9600 || event.padding_samples !== 0 ||
+      event.capture_time_sec !== result.capture_time_sec || event.window_rms !== result.window_rms ||
+      typeof delta !== 'string' || !/^[\u3400-\u9fff]{1,3}$/u.test(delta) ||
+      delta !== event.asr_delta || delta.length !== h.boundary - h.prefix_cursor ||
+      !row || row.length !== proof.support || !row.endsWith(delta) ||
+      !Number.isFinite(proof.prior_audio_rms) || proof.prior_audio_rms < .012 || proof.prior_audio_rms > 1 ||
+      !Number.isFinite(proof.prior_window_rms) || proof.prior_window_rms < .012 || proof.prior_window_rms > 1 ||
+      !Number.isFinite(result.audio_rms) || result.audio_rms <= 0 || result.audio_rms > 1 ||
+      !Number.isFinite(result.window_rms) || result.window_rms <= 0 || result.window_rms > 1 ||
+      !Number.isFinite(cue.pause_duration_sec) || cue.pause_duration_sec < 0 ||
+      cue.pause_duration_sec >= .6 || cue.pause_transition !== null) return false;
+  // A quiet trailing packet can only complete one exact final character
+  // after at least two independent windows established the prefix.
+  const quiet = result.audio_rms <= .007 || result.window_rms <= .007 || cue.pause_duration_sec > 0;
+  if (quiet && (delta.length !== 1 || result.window_rms <= result.audio_rms)) return false;
+  return cue.display_line_index === proof.guide && cue.preparing_line_index === proof.read_row &&
+    cue.resume_confirmation_count === 2 && cue.resume_reacquire_match === true &&
+    cue.recovery_status === 'recovered' && cue.cue_state === 'PREPARE_NEXT' &&
+    cue.reason === 'reject_low_confidence_or_evidence' && cue.switch_candidate === true &&
+    cue.transition_count_this_update === 1 && cue.state_transition === 'FOLLOW_CURRENT->PREPARE_NEXT';
+}
+
+// Only a guarded row handoff may coincide with entering PREPARE_NEXT.
 // The frozen controller still reports its one state change and no row switch.
-function acceptsGrantTransition(value, result, previous, previousProgress) {
+function acceptsGrantTransition(value, result, previous, previousProgress, lines) {
+  const complete = result.follow_recovery?.complete_row_handoff?.last_application;
+  if (value.handoff?.kind === COMPLETE_ROW || (complete &&
+      (complete.proof_id === value.proof_id || eventKey(complete.event_id) === eventKey(value.event_id))))
+    return acceptsCompleteRow(value, result, previous, previousProgress, lines);
   const cue = result.controller;
   const receipt = result.follow_recovery?.resume_handoff_v04310;
   const proof = receipt?.last_application;
@@ -108,7 +174,7 @@ export class SpeechFollower extends FrozenSpeechFollower {
           result.endpoint === true || result.controller_evidence_suppressed === true ||
           !cue || cue.speech_active !== true || cue.resume_guard !== false ||
           cue.fresh_match !== true || cue.trusted_match !== false || cue.switched !== false ||
-          !acceptsGrantTransition(value, result, previous, previousProgress) || cue.cue_state === 'SHOW_NEXT' ||
+          !acceptsGrantTransition(value, result, previous, previousProgress, session.lines) || cue.cue_state === 'SHOW_NEXT' ||
           session.presentationProofs?.has(value.proof_id)) return null;
     } else if (value.action === 'hold') {
       if (!previous || previous.epoch !== value.epoch || value.reset || !isProof ||

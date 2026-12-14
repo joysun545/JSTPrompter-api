@@ -58,6 +58,7 @@ def make_service(diagnostics_dir=None):
         presentation_active=enabled("JOYSUN_PRESENTATION"),
         terminal_paint_active=enabled("JOYSUN_TERMINAL_PAINT"),
         resume_handoff_active=enabled("JOYSUN_RESUME_HANDOFF"),
+        complete_row_active=enabled("JOYSUN_COMPLETE_ROW"),
     )
 
 

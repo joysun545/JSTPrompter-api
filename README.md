@@ -75,6 +75,15 @@ certbot renew --cert-name jstp.joysundigitech.com --dry-run
 - 同一页面导出期间按钮锁定。如果跟读或录像正在收尾，会先等待。服务器同时只处理同一访客的一次导出，重叠请求返回 HTTP 409，页面提示稍后再试。总等待上限 60 秒，超时只中止导出请求，保留本地诊断并允许重试，不会取消保存。
 - 部署验收还会使用刚刚收尾的临时访客会话，经 HTTPS 解压并检查记录文件名、样本总数和停止事件。成功时可看到压缩前后字节数。对照旧记录时请在原浏览器刷新页面并导出一次，保留本站 Cookie。
 
+## P2 回读后承接完整的下一行
+
+只在回读重新定位后，原控制器已完成两次恢复确认、已准备下一行但仍缺常规证据时，允许提示线提前承接已读完的一行。原控制器、读取位置和逐字上色分别保持原有结果。
+
+- 适用范围为全文中唯一、未涉及数字和型号保护的 5 至 7 字普通汉字行。重新定位前的最远读取位置必须正好在该行末。前缀和末尾须由同一轮识别中的连续窗口逐字确认，前缀至少有两个窗口提供证据。只允许紧接的一个 600 毫秒窗口补齐，整行匹配后也不能直接跳往再下一行。
+- 低音量时仅允许有声前缀之后衰减的一个精确尾字，且原控制器仍处于说话状态。进入暂停、收尾、停止、手动定位、空识别或出现歧义时不能新授权。停顿保持当前行，真正回读仍按原规则重新定位。
+- `/api/speech/status` 的 `completeRowHandoffEnabled` 表示开关状态。导出记录的 `server.latest_speech.follow_recovery.complete_row_handoff` 中可查触发次数、最后一次证据和错误。逐次触发可查 `inference_events[].presentation.handoff.kind`，值为 `verified_next_row_v1`。旧记录保持原样。
+- 如需只关闭 P2，保留 `/etc/jstp/options.env` 中其他设置，单独加上或修改 `JOYSUN_COMPLETE_ROW=0`，保存录像后在空闲时执行 `systemctl restart jstp` 并刷新页面。删除该项再重启可恢复默认行为。父级展示或恢复交接开关关闭时 P2 也关闭。
+
 ## 更新与回退
 
 更新前先保存全部录像，备份 `/var/lib/jstp/data`。备份 SQLite 数据库和媒体时应暂停写入，保留整个目录。获取新提交后检出已审核的版本，再重复安装。发布脚本要求检出目录无未提交文件。依赖按版本单独安装，服务只指向当前版本。
@@ -92,7 +101,7 @@ cd /root/JSTPrompter-api
 python3 -B deploy/jstp.py rollback
 ```
 
-P1 的回退基线是 `3fb2faeae1cb0adfbd9e280db47f341ba921eee7`。部署前用 `readlink -f /opt/jstp/current` 核对当前发布目录。保留该目录和 `readlink -f /opt/jstp/current/venv` 指向的实际环境。自动回退成功后不要再执行一次回退。
+P2 的直接回退基线为已验收的 P1 `dd547d8bda1978c44c7f54c24dc75b4cc9fd2565`。P1 的回退基线是 `3fb2faeae1cb0adfbd9e280db47f341ba921eee7`。部署前用 `readlink -f /opt/jstp/current` 核对当前发布目录。保留该目录和 `readlink -f /opt/jstp/current/venv` 指向的实际环境。自动回退成功后不要再执行一次回退。
 
 首次上线回退会移除新增 Nginx 站点、服务及专用重载钩子，保留工作台数据、系统服务账号、证书和代码目录。DNS 记录仍在，停用期间该域名可能落到原来的默认站点，请按需撤销新增记录。升级回退恢复原来的版本链接、服务文件和本站配置。回退不会改写业务数据，已删除的台词和录像需从备份恢复。
 

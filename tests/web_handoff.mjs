@@ -114,6 +114,113 @@ function inheritedValidatorsAndPaintAreUntouched() {
   assert.equal(c.PrompterClass.prototype.followProgress,c.FrozenPrompterClass.prototype.followProgress);
   assert.equal(c.PrompterClass.prototype.paintReading,c.FrozenPrompterClass.prototype.paintReading);
 }
+function completeRowCase({delta='画',quiet=true,projected=true,row='远处青山如画，'}={}) {
+  const w=wire(projected,['清晨微风轻拂窗边，',row,'我们沿路返回。']);
+  const epoch='unit:0:1',start=8,support=row.length-1,boundary=start+support;
+  const prefix=boundary-delta.length,count=prefix-start;
+  const prior=['unit',0,1,3,'window'],event=['unit',0,1,6,'window'];
+  seed(w);
+  for(const seq of [3,4,5]) {
+    const first=seq===3;
+    const frame=packet(w,{seq,action:first?'epoch_reset':'base',
+      green:progress(w,{epoch,cursor:prefix,row:1,count,fresh:first,reset:first})});
+    Object.assign(frame,{asr_delta:first?row.slice(count-2,count):'',
+      audio_rms:.03,window_rms:first ? .08 : null,
+      capture_time_sec:(seq+1)/5,inference_update:first,controller_tick:first,final:false});
+    frame.asr_events=first?[{event_id:prior,kind:'window',is_final:false,asr_delta:frame.asr_delta,
+      capture_time_sec:frame.capture_time_sec,window_rms:frame.window_rms,captured_samples:9600,padding_samples:0}]:[];
+    Object.assign(frame.controller,{resume_guard:true,resume_confirmation_count:1,cue_state:'FOLLOW_CURRENT'});
+    feed(w,projected?frame:legacy(frame));
+  }
+  const frame=packet(w,{seq:6,visible:1,action:'grant',event,
+    green:progress(w,{epoch,cursor:boundary,row:2,count:0})});
+  Object.assign(frame,{asr_delta:delta,capture_time_sec:1.4,window_rms:quiet ? .002 : .03,
+    audio_rms:quiet ? .001 : .03,final:false});
+  Object.assign(frame.asr_events[0],{asr_delta:delta,capture_time_sec:frame.capture_time_sec,
+    window_rms:frame.window_rms,captured_samples:9600,input_samples:9600,padding_samples:0});
+  Object.assign(frame.controller,{display_line_index:0,preparing_line_index:1,resume_confirmation_count:2,
+    resume_reacquire_match:true,recovery_status:'recovered',reason:'reject_low_confidence_or_evidence',
+    switch_candidate:true,transition_count_this_update:1,state_transition:'FOLLOW_CURRENT->PREPARE_NEXT',
+    pause_duration_sec:quiet ? .4 : 0,pause_transition:null});
+  const h=frame.presentation.handoff={kind:'verified_next_row_v1',proof_id:PROOF,prior_event_id:prior,
+    boundary,prefix_cursor:prefix};
+  const proof={...clone(h),guide:0,read_row:1,start,support,witnesses:3,epoch,
+    layout_hash:HASH,reading_cursor:boundary,capture_time_sec:1.4,prior_capture_time_sec:.8,
+    prior_window_rms:.08,prior_audio_rms:.03,event_id:clone(event)};
+  frame.follow_recovery={complete_row_handoff:{enabled:true,failure:null,applied_count:1,last_application:proof}};
+  return {w,frame,proof,event,epoch};
+}
+function completeNextRowOnlyMovesTheGuideByOne() {
+  for(const options of [{quiet:true,delta:'画'},{quiet:false,delta:'如画'},
+                        {quiet:true,row:'雨打芭蕉叶。',delta:'叶'},
+                        {quiet:false,row:'清风吹过小山坡，',delta:'小山坡'}]) {
+    const {w,frame,event,epoch}=completeRowCase(options);
+    const {w:old}=completeRowCase({...options,projected:false});
+    const show=p=>{
+      feed(old,legacy(p));feed(w,p);equalColors(w,old);
+      assert.equal(w.session.queue.length,0);assert.equal(w.session.seekPending,0);
+      assert.equal(w.p.seekRevision,old.p.seekRevision);
+    };
+    assert.equal(w.p.index,0);equalColors(w,old);
+    show(frame);
+    assert.equal(old.p.index,0);assert.equal(w.p.index,1);assert.equal(w.session.presentationState.leading,true);
+    assert.equal(w.session.presentationProofs.size,1);
+    assert.ok(colors(w)[1].every(Boolean));assert.ok(!colors(w)[2].some(Boolean));
+    const green=progress(w,{epoch,cursor:frame.reading_cursor,row:2,count:0,fresh:false});
+    const hold=packet(w,{seq:7,visible:1,action:'hold',green,event});
+    hold.controller.speech_active=false;hold.endpoint=true;
+    show(hold);assert.equal(w.p.index,1);assert.equal(w.session.presentationState.seq,7);
+    if(options.quiet) {
+      show(packet(w,{seq:8,action:'epoch_reset',
+        green:progress(w,{epoch:'unit:0:2',cursor:6,row:0,count:6,reset:true})}));
+      assert.equal(w.p.index,0);
+    } else {
+      show(packet(w,{seq:8,base:1,action:'base_caught_up',green}));assert.equal(w.p.index,1);
+    }
+    assert.equal(w.session.presentationState.leading,false);
+    assert.equal(w.session.presentationState.seq,8);
+  }
+}
+function completeNextRowRejectsUnsafeOrUnboundEvidence() {
+  const mutations=[
+    p=>{delete p.presentation.handoff;p.controller.transition_count_this_update=0;},
+    p=>delete p.follow_recovery,p=>p.follow_recovery.complete_row_handoff.failure='rejected',
+    p=>p.follow_recovery.complete_row_handoff.enabled=false,p=>p.follow_recovery.complete_row_handoff.applied_count=0,
+    (p,r)=>r.proof_id=HASH,(p,r)=>r.event_id[2]++,(p,r)=>r.epoch='unit:0:0',(p,r)=>r.layout_hash=PROOF,
+    (p,r)=>{p.presentation.handoff.prior_event_id[3]--;r.prior_event_id[3]--;},
+    (p,r)=>{p.presentation.handoff.prior_event_id[2]++;r.prior_event_id[2]++;},
+    (p,r)=>r.prior_capture_time_sec=.6,(p,r)=>r.capture_time_sec=1.6,(p,r)=>r.start++,
+    (p,r)=>r.support=4,(p,r)=>r.guide=1,(p,r)=>r.read_row=2,(p,r)=>r.reading_cursor--,
+    (p,r)=>r.boundary++,(p,r)=>r.prefix_cursor--,(p,r)=>r.witnesses=2,
+    (p,r)=>r.prior_window_rms=.011,(p,r)=>r.prior_audio_rms=.011,
+    p=>p.final=true,p=>p.endpoint=true,p=>p.audio_rms=0,p=>p.controller.pause_duration_sec=.6,
+    p=>p.window_rms=p.asr_events[0].window_rms=0,
+    p=>p.audio_rms=p.window_rms,p=>p.audio_rms=p.window_rms+.001,
+    p=>p.asr_events[0].captured_samples=9400,p=>p.asr_events[0].input_samples=9400,
+    p=>p.asr_events[0].padding_samples=200,
+    p=>p.asr_events[0].capture_time_sec=.8,p=>p.asr_events[0].window_rms=.04,
+    p=>p.controller.pause_transition='pause',p=>p.controller.resume_guard=true,
+    p=>p.controller.resume_confirmation_count=1,p=>p.controller.resume_reacquire_match=false,
+    p=>p.controller.speech_active=false,p=>p.controller.fresh_match=false,
+    p=>p.controller.recovery_status='recovering',p=>p.controller.cue_state='FOLLOW_CURRENT',
+    p=>p.controller.state_transition=null,p=>p.controller.transition_count_this_update=0,
+    p=>p.reading_progress.raw_char_count=1,p=>p.reading_progress.line_index=1,
+    p=>p.reading_progress.reset=true,p=>p.controller_evidence_suppressed=true,
+    p=>p.asr_events[0].asr_delta='话',p=>p.asr_delta=p.asr_events[0].asr_delta='话',
+  ];
+  for(const change of mutations) {
+    const {w,frame,proof}=completeRowCase();change(frame,proof);feed(w,frame);
+    assert.equal(w.p.index,0,String(change));assert.equal(w.session.presentationProofs?.size||0,0);
+  }
+  for(const change of [p=>p.audio_rms=.007,p=>p.window_rms=p.asr_events[0].window_rms=.007,
+                       p=>p.controller.pause_duration_sec=.2,(p,r)=>r.witnesses=2]) {
+    const {w,frame,proof}=completeRowCase({delta:'如画',quiet:false});
+    change(frame,proof);feed(w,frame);assert.equal(w.p.index,0,String(change));
+  }
+  for(const row of ['远处A山如画，','远处9山如画，','青山如画，','远处青山碧水如画，']) {
+    const {w,frame}=completeRowCase({row});feed(w,frame);assert.equal(w.p.index,0,row);
+  }
+}
 function grantHoldAndCatchupDoNotChangeColorsOrCreateSeekEcho() {
   const old=wire(false),w=wire();seed(old);seed(w);equalColors(old,w);
   const first=grant(w);feed(old,legacy(first));feed(w,first);
@@ -297,6 +404,7 @@ function nativeApiTraceKeepsEveryDOMReadingColor(activePath, baselinePath, mode=
   console.log('PASS native-API-to-DOM',JSON.stringify({mode,cases:active.cases.length,packets,grants,resets,manualSeeks,results}));
 }
 const checks=[inheritedValidatorsAndPaintAreUntouched,grantHoldAndCatchupDoNotChangeColorsOrCreateSeekEcho,
+  completeNextRowOnlyMovesTheGuideByOne,completeNextRowRejectsUnsafeOrUnboundEvidence,
   explicitEpochResetRestoresTheOldGuideAndColors,missingOrBrokenProjectionOnlyRevokesOnAnAcceptedReadingReset,
   malformedFramesCannotGrant,noOptionalFrameOrInvalidHoldCannotMoveBackWithinEpoch,
   forgedReadingResetDoesNotRevoke,finalStoppingAndPendingSeekKeepOriginalSkipOrder,
