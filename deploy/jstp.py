@@ -48,8 +48,9 @@ def require(ok, why):
 
 
 def run(*args, capture=False, **kwargs):
-    r = sp.run(list(map(str, args)), text=True, check=True,
-               stdout=sp.PIPE if capture else None, **kwargs)
+    if capture:
+        kwargs["stdout"] = sp.PIPE
+    r = sp.run(list(map(str, args)), text=True, check=True, **kwargs)
     return r.stdout.strip() if capture else None
 
 

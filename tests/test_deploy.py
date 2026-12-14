@@ -26,6 +26,33 @@ server {
 
 
 class Plan(unittest.TestCase):
+    def test_archive_and_extract_real_git_revision(self):
+        # Exercise binary stdout redirection. Stub only OS account and pip commands.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, app = Path(tmp) / "repo", Path(tmp) / "app"
+            repo.mkdir()
+            (app / "releases").mkdir(parents=True)
+            payload = "验收归档\n".encode() + bytes(range(256))
+            (repo / "test.bin").write_bytes(payload)
+            git = ("git", "-C", repo, "-c", "core.hooksPath=/dev/null",
+                   "-c", "user.name=Test", "-c", "user.email=test@example.invalid")
+            d.run(*git, "init", "-q")
+            d.run(*git, "add", "test.bin")
+            d.run(*git, "commit", "--no-gpg-sign", "-qm", "test")
+            real_run = d.run
+
+            def local(*args, **kwargs):
+                if args[0] != "runuser":
+                    return real_run(*args, **kwargs)
+
+            with patch.multiple(d, APP=app, ROOT=repo, run=local), patch.object(d.shutil, "chown"):
+                release = d.stage()
+                self.assertEqual((release / "test.bin").read_bytes(), payload)
+                self.assertEqual(d.stage(), release)
+                (repo / "test.bin").write_bytes(b"dirty")
+                with self.assertRaises(RuntimeError):
+                    d.stage()
+
     def test_standard_sites_and_conflicts(self):
         site, user, group, listeners = d.nginx_plan(DUMP)
         self.assertEqual(site, d.SITES[0])
