@@ -29,6 +29,7 @@ from speech.alignment_v043 import WebTextAlignmentV043
 from speech.alignment_v0411 import normalize_alignment
 from speech.display_alignment_v04310 import DisplayLayout, make_display_core
 from speech.follow_recovery_v0423 import FollowRecoveryBridge
+from speech.lexical_paint import LexicalPaint
 from speech_lab.alignment.text_alignment_engine_v21 import normalize
 from speech.cue_controller_v0423 import ShortEvidenceCueControllerV0423
 
@@ -101,13 +102,14 @@ def runtime_info():
 class Session:
     def __init__(self, lines, start_index, capture=None, alignment_lines=None, *,
                  presentation_active=True, terminal_paint_active=True,
-                 resume_handoff_active=True, complete_row_active=True):
+                 resume_handoff_active=True, complete_row_active=True, lexical_paint_active=True):
         if np is None:
             raise FunASRError(503, "NumPy 无法导入，语音跟读暂不可用；拍摄和录像仍可使用。")
         self.presentation_active = bool(presentation_active)
         self.terminal_paint_active = bool(terminal_paint_active)
         self.resume_handoff_active = bool(resume_handoff_active)
         self.complete_row_active = bool(complete_row_active)
+        self.lexical_paint_active = bool(lexical_paint_active)
         self.id = secrets.token_hex(16)
         self.lines = list(lines)
         self.alignment_lines = list(alignment_lines) if alignment_lines is not None else None
@@ -139,6 +141,7 @@ class Session:
         self.reset_alignment(start_index)
 
     def reset_alignment(self, index):
+        self.lexical_paint = LexicalPaint(self.lexical_paint_active and self.presentation_active)
         if self.alignment_lines is not None:
             self.matcher, self.controller, self.follow_bridge = make_display_core(
                 self.alignment_lines, self.lines, index,
@@ -164,7 +167,8 @@ class Session:
 
 class FunASRWebService:
     def __init__(self, model_factory=None, diagnostics_dir=None, *, presentation_active=True,
-                 terminal_paint_active=True, resume_handoff_active=True, complete_row_active=True):
+                 terminal_paint_active=True, resume_handoff_active=True, complete_row_active=True,
+                 lexical_paint_active=True):
         self.lock = threading.RLock()
         self.inference_lock = threading.RLock()
         # The HTTP handler changes with each packet. Keep native inference
@@ -174,6 +178,7 @@ class FunASRWebService:
         self.terminal_paint_active = bool(terminal_paint_active)
         self.resume_handoff_active = bool(resume_handoff_active)
         self.complete_row_active = bool(complete_row_active)
+        self.lexical_paint_active = bool(lexical_paint_active)
         self.model_factory = model_factory
         self.model = None
         self.sessions = {}
@@ -218,6 +223,7 @@ class FunASRWebService:
                     "presentationEnabled": self.presentation_active,
                     "terminalPaintEnabled": self.terminal_paint_active,
                     "resumeHandoffEnabled": self.resume_handoff_active,
+                    "lexicalPaintEnabled": self.presentation_active and self.lexical_paint_active,
                     "completeRowHandoffEnabled": (self.presentation_active and self.resume_handoff_active
                                                   and self.complete_row_active)}
 
@@ -312,7 +318,8 @@ class FunASRWebService:
         session = Session(lines, start_index, capture=capture, alignment_lines=alignment_lines,
                           presentation_active=self.presentation_active,
                           terminal_paint_active=self.terminal_paint_active, resume_handoff_active=self.resume_handoff_active,
-                          complete_row_active=self.complete_row_active)
+                          complete_row_active=self.complete_row_active,
+                          lexical_paint_active=self.lexical_paint_active)
         session.workspace = workspace
         with self.lock:
             if self.closed:
@@ -448,6 +455,7 @@ class FunASRWebService:
             # mutate the bridge's published snapshot or an older response.
             wire.update(seq=seq, session_id=session.id, seek_count=session.seek_count)
             payload["presentation"] = wire
+            session.lexical_paint.publish(payload, session.matcher, matched, SPEECH_ON_RMS)
         return payload
 
     @staticmethod
@@ -653,7 +661,7 @@ class FunASRWebService:
                         "failed": session.failed, "transcript": session.matcher.raw_transcript,
                         "alignment_transcript": session.matcher.transcript,
                         "normalization": "numeric_value_v1",
-                        "follow_recovery": session.follow_bridge.diagnostics(),
+                        "follow_recovery": payload["follow_recovery"],
                         "pipeline": pipeline_config(),
                         "endpoint_silence_seconds": ENDPOINT_SILENCE_SECONDS,
                         "endpoint_count": session.endpoint_count,

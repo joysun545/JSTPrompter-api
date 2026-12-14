@@ -84,6 +84,15 @@ certbot renew --cert-name jstp.joysundigitech.com --dry-run
 - `/api/speech/status` 的 `completeRowHandoffEnabled` 表示开关状态。导出记录的 `server.latest_speech.follow_recovery.complete_row_handoff` 中可查触发次数、最后一次证据和错误。逐次触发可查 `inference_events[].presentation.handoff.kind`，值为 `verified_next_row_v1`。旧记录保持原样。
 - 如需只关闭 P2，保留 `/etc/jstp/options.env` 中其他设置，单独加上或修改 `JOYSUN_COMPLETE_ROW=0`，保存录像后在空闲时执行 `systemctl restart jstp` 并刷新页面。删除该项再重启可恢复默认行为。父级展示或恢复交接开关关闭时 P2 也关闭。
 
+## P3 词内“零”的变绿保护
+
+部分口播在“零”前多识别出一个中文数字，规范化时会将两者合成数值。即使后续词语已经读对，旧的数值冲突也可能让变绿一直停在词前。P3 只修正发给浏览器的上色位置。原始识别文本、数字冲突、读取位置、控制器和提示行授权均保留。
+
+- 只接受已确认位置之后独立出现的单个中文数字，前面可以有一个额外的普通汉字。其后至少两个连续有声识别窗口须与原稿逐字一致，覆盖至少四字，包括完整复合词，如“零部件”“零售商店”“零食超市”。前两字也要吻合，组合在全文中须唯一。匹配路径必须只存在这一个数字冲突位置。
+- 仅普通跟读、原控制器已信任并提交的新位置可以变绿。首次确认限同一语义行。旧冲突仍在匹配范围内时，每次都复核完整路径。遇到新数字、歧义词、无声识别窗口、暂停保护、恢复确认或结束事件时，P3 不新增上色。已有颜色保持到原进度追上。手动定位或回读重置后，旧位置失效。
+- 查看 `/api/speech/status` 中的 `lexicalPaintEnabled`。导出文件中 `server.latest_speech.follow_recovery.lexical_paint` 记录本次定位以来的修正窗口数、最后修正包序号、原位置、新位置和异常类型。逐包查看 `reading_progress` 和 `presentation.cursor`。内部 `presentation_projection.frame` 保留原有判断，便于核对。旧记录不会被改写。
+- 仅关闭 P3 时，在 `/etc/jstp/options.env` 中单独设置 `JOYSUN_LEXICAL_PAINT=0`，保留其他设置，保存录像后执行 `systemctl restart jstp` 并刷新页面。删除该项并重启可恢复默认行为。关闭父级展示功能也会关闭 P3。
+
 ## 更新与回退
 
 更新前先保存全部录像，备份 `/var/lib/jstp/data`。备份 SQLite 数据库和媒体时应暂停写入，保留整个目录。获取新提交后检出已审核的版本，再重复安装。发布脚本要求检出目录无未提交文件。依赖按版本单独安装，服务只指向当前版本。
@@ -101,7 +110,7 @@ cd /root/JSTPrompter-api
 python3 -B deploy/jstp.py rollback
 ```
 
-P2 的直接回退基线为已验收的 P1 `dd547d8bda1978c44c7f54c24dc75b4cc9fd2565`。P1 的回退基线是 `3fb2faeae1cb0adfbd9e280db47f341ba921eee7`。部署前用 `readlink -f /opt/jstp/current` 核对当前发布目录。保留该目录和 `readlink -f /opt/jstp/current/venv` 指向的实际环境。自动回退成功后不要再执行一次回退。
+P3 的直接回退基线为 P2 `75370e4b8ff56370bfe8e77808168ff67bb7fe07`。P2 的直接回退基线为已验收的 P1 `dd547d8bda1978c44c7f54c24dc75b4cc9fd2565`。P1 的回退基线是 `3fb2faeae1cb0adfbd9e280db47f341ba921eee7`。部署前用 `readlink -f /opt/jstp/current` 核对当前发布目录。保留该目录和 `readlink -f /opt/jstp/current/venv` 指向的实际环境。自动回退成功后不要再执行一次回退。
 
 首次上线回退会移除新增 Nginx 站点、服务及专用重载钩子，保留工作台数据、系统服务账号、证书和代码目录。DNS 记录仍在，停用期间该域名可能落到原来的默认站点，请按需撤销新增记录。升级回退恢复原来的版本链接、服务文件和本站配置。回退不会改写业务数据，已删除的台词和录像需从备份恢复。
 
