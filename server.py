@@ -1,5 +1,6 @@
 """Guest workspaces served behind the local HTTPS reverse proxy."""
 import argparse
+import gzip
 import hashlib
 import hmac
 import json
@@ -25,6 +26,23 @@ KEY = r"([0-9a-f]{32})"
 MIME = {".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".svg": "image/svg+xml"}
 DEMO = "欢迎使用智能提词器。请先编辑台词，选择设备，再开始试读。"
 COOKIE = "__Host-jstp"
+
+
+def accepts_gzip(headers):
+    # An explicit gzip;q=0 overrides a wildcard, even across header lines.
+    wildcard = False
+    for header in headers.get_all("Accept-Encoding", []):
+        for item in header.split(","):
+            name, sep, params = item.lower().partition(";")
+            name = name.strip()
+            if name not in ("gzip", "*"):
+                continue
+            q = re.fullmatch(r"q\s*=\s*(0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)", params.strip())
+            allowed = not sep or (q is not None and float(q[1]) > 0)
+            if name == "gzip":
+                return allowed
+            wildcard = allowed
+    return wildcard
 
 
 def enabled(name):
@@ -60,6 +78,8 @@ class StudioServer(ThreadingHTTPServer):
         self.data = Path(data)
         self._stores = weakref.WeakValueDictionary()
         self._store_lock = threading.Lock()
+        self._exports = set()
+        self._export_lock = threading.Lock()
         self.funasr = make_service()
         super().__init__(("127.0.0.1", port), Handler)
 
@@ -108,10 +128,19 @@ class Handler(BaseHTTPRequestHandler):
                          "object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
         super().end_headers()
 
-    def reply(self, data, status=200):
+    def reply(self, data, status=200, *, allow_gzip=False, retry_after=None):
         body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        compress = allow_gzip and len(body) >= 1024 and accepts_gzip(self.headers)
+        if compress:
+            body = gzip.compress(body, compresslevel=6, mtime=0)
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if allow_gzip:
+            self.send_header("Vary", "Accept-Encoding")
+        if compress:
+            self.send_header("Content-Encoding", "gzip")
+        if retry_after is not None:
+            self.send_header("Retry-After", str(retry_after))
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if self.command != "HEAD":
@@ -236,6 +265,32 @@ class Handler(BaseHTTPRequestHandler):
             print("Studio request failed:", type(exc).__name__, flush=True)
             self.reply({"error": "操作失败。请检查服务状态和服务器磁盘空间。"}, 500)
 
+    def export_diagnostics(self, folder):
+        s = self.server
+        directory = folder / "speech_diagnostics"
+        candidate = max((x for x in directory.glob("V0*.json") if x.is_file() and not x.is_symlink()),
+                        key=lambda x: x.stat().st_mtime, default=None)
+        latest = None
+        latest_info = {"current_process": False, "file_version": None,
+                       "file_name": None, "note": "本次启动尚无语音会话记录。"}
+        if candidate:
+            try:
+                latest = json.loads(candidate.read_text(encoding="utf-8"))
+                latest.pop("runtime", None)
+                if latest.get("failed"):
+                    latest["failed"] = "inference_failed"
+                latest["rows"] = latest.get("rows", [])[-200:]
+                current = candidate.stat().st_mtime >= s.started_at
+                latest_info = {"current_process": current,
+                               "file_version": latest.get("version"),
+                               "file_name": candidate.name,
+                               "note": "本次服务启动后的语音记录。" if current else "历史语音记录，不代表本次摄像头或录制已启动。"}
+            except (OSError, ValueError):
+                latest = {"error": "最近一次语音记录读取失败。"}
+        return self.reply({"version": VERSION, "server": s.funasr.status(), "instance": s.instance,
+                           "latest_speech": latest,
+                           "latest_speech_info": latest_info}, allow_gzip=True)
+
     def route(self):
         url = urlsplit(self.path)
         p, q = unquote(url.path), parse_qs(url.query)
@@ -301,29 +356,19 @@ class Handler(BaseHTTPRequestHandler):
             path = store.videos / (row["id"] + "." + suffix)
             return self.file(path, row["mime"], row["bytes"], row["title"] + "." + row["ext"] if "download" in q else None)
         if p == "/api/diagnostics/latest" and get:
-            directory = folder / "speech_diagnostics"
-            candidate = max((x for x in directory.glob("V0*.json") if x.is_file() and not x.is_symlink()),
-                            key=lambda x: x.stat().st_mtime, default=None)
-            latest = None
-            latest_info = {"current_process": False, "file_version": None,
-                           "file_name": None, "note": "本次启动尚无语音会话记录。"}
-            if candidate:
-                try:
-                    latest = json.loads(candidate.read_text(encoding="utf-8"))
-                    latest.pop("runtime", None)
-                    if latest.get("failed"):
-                        latest["failed"] = "inference_failed"
-                    latest["rows"] = latest.get("rows", [])[-200:]
-                    current = candidate.stat().st_mtime >= s.started_at
-                    latest_info = {"current_process": current,
-                                   "file_version": latest.get("version"),
-                                   "file_name": candidate.name,
-                                   "note": "本次服务启动后的语音记录。" if current else "历史语音记录，不代表本次摄像头或录制已启动。"}
-                except (OSError, ValueError):
-                    latest = {"error": "最近一次语音记录读取失败。"}
-            return self.reply({"version": VERSION, "server": s.funasr.status(), "instance": s.instance,
-                               "latest_speech": latest,
-                               "latest_speech_info": latest_info})
+            # Reserve just this guest through the response write. No shared lock
+            # is held while reading the file, encoding it or serving a slow client.
+            with s._export_lock:
+                busy = folder in s._exports
+                if not busy:
+                    s._exports.add(folder)
+            if busy:
+                return self.reply({"error": "已有运行记录正在导出，请稍后重试。"}, 409, retry_after=2)
+            try:
+                return self.export_diagnostics(folder)
+            finally:
+                with s._export_lock:
+                    s._exports.discard(folder)
         if p == "/api/speech/start" and m == "POST":
             obj = self.payload()
             return self.reply(s.funasr.start(

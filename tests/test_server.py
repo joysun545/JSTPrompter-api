@@ -1,5 +1,7 @@
 """No-login guest tests via a trusted loopback proxy. No model download."""
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import gzip
 import http.client
 import io
 import json
@@ -11,7 +13,7 @@ from unittest.mock import patch
 
 from deploy import jstp
 
-from server import HOST, IDENTITY, VERSION, StudioServer
+from server import HOST, IDENTITY, VERSION, Handler, StudioServer
 
 
 class ServerTests(unittest.TestCase):
@@ -41,7 +43,7 @@ class ServerTests(unittest.TestCase):
         self.assertNotIn("Domain=", cookie)
         return cookie.split(";")[0]
 
-    def request(self, path, method="GET", data=None, *, headers=None, status=200):
+    def request(self, path, method="GET", data=None, *, headers=None, status=200, raw=False):
         h = self.headers.copy()
         if method not in ("GET", "HEAD"):
             h["Origin"] = self.origin
@@ -66,7 +68,7 @@ class ServerTests(unittest.TestCase):
             self.assertNotIn(self.headers["X-JSTP-Key"].encode(), body)
             self.assertIsNone(response.headers.get("WWW-Authenticate"))
             self.response = response.headers
-            if body and self.response.get_content_type() == "application/json":
+            if not raw and body and self.response.get_content_type() == "application/json":
                 return json.loads(body)
             return body
         finally:
@@ -181,6 +183,72 @@ class ServerTests(unittest.TestCase):
         self.assertFalse(self.server.funasr.sessions)
         self.server.funasr.close()
         self.assertFalse(model_threads[0].is_alive())
+
+    def test_export_gzip_matches_existing_guest_json(self):
+        self.request("/api/scripts", "POST", {"title": "案例", "body": "正文"}, status=201)
+        folder, = (self.server.data / "guests").iterdir()
+        records = folder / "speech_diagnostics"
+        records.mkdir()
+        sample = {"rows": [{"seq": i, "text": "恢复跟读"} for i in range(250)],
+                  "runtime": "secret", "failed": "private", "inference_events": list(range(250))}
+        (records / "V04310_sample.json").write_text(json.dumps(sample), encoding="utf-8")
+        path = "/api/diagnostics/latest"
+        plain = self.request(path, raw=True)
+        speech = json.loads(plain)["latest_speech"]
+        self.assertEqual(speech["rows"], sample["rows"][-200:])
+        self.assertEqual(speech["inference_events"], sample["inference_events"])
+        self.assertEqual(speech["failed"], "inference_failed")
+        self.assertNotIn("runtime", speech)
+        for header in ("gzip", "deflate, GZip;q=0.5, br", "*;q=1"):
+            body = self.request(path, headers={"Accept-Encoding": header}, raw=True)
+            self.assertEqual(self.response["Content-Encoding"], "gzip")
+            self.assertEqual(self.response["Vary"], "Accept-Encoding")
+            self.assertEqual(int(self.response["Content-Length"]), len(body))
+            self.assertLess(len(body), len(plain))
+            self.assertEqual(gzip.decompress(body), plain)
+        self.assertEqual(self.request(path, "HEAD", headers={"Accept-Encoding": "gzip"}), b"")
+        self.assertEqual(int(self.response["Content-Length"]), len(body))
+        self.assertEqual(self.response["Content-Encoding"], "gzip")
+        for header in ("identity", "br, notgzip", "gzip;q=0", "*;q=1, gzip;q=0.000", "gzip;q=bad"):
+            self.assertEqual(self.request(path, headers={"Accept-Encoding": header}, raw=True), plain)
+            self.assertEqual(self.response["Vary"], "Accept-Encoding")
+            self.assertNotIn("Content-Encoding", self.response)
+        self.request("/api/scripts", "POST", {"title": "普通", "body": "原样" * 1000},
+                     headers={"Accept-Encoding": "gzip"}, status=201)
+        self.assertNotIn("Content-Encoding", self.response)
+        self.request(path, headers={"Cookie": None, "Accept-Encoding": "gzip"}, status=403)
+
+    def test_one_export_per_guest_until_response_finishes(self):
+        path = "/api/diagnostics/latest"
+        other = {"Cookie": self.new_guest()}
+        entered, release = threading.Event(), threading.Event()
+        original = Handler.export_diagnostics
+
+        def slow_export(handler, folder):
+            if not entered.is_set():
+                entered.set()
+                self.assertTrue(release.wait(4))
+            return original(handler, folder)
+
+        with patch.object(Handler, "export_diagnostics", slow_export), ThreadPoolExecutor(1) as pool:
+            first = pool.submit(self.request, path)
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertIn("正在导出", self.request(path, status=409)["error"])
+                self.assertEqual(self.response["Retry-After"], "2")
+                self.assertIsNone(self.request(path, headers=other)["latest_speech"])
+                self.assertEqual(self.request("/api/health")["instance"], self.server.instance)
+            finally:
+                release.set()
+            self.assertIsNone(first.result()["latest_speech"])
+        self.assertIsNone(self.request(path)["latest_speech"])
+
+    def test_disconnected_export_does_not_block_retry(self):
+        path = "/api/diagnostics/latest"
+        with patch.object(Handler, "export_diagnostics", side_effect=BrokenPipeError):
+            with self.assertRaises(http.client.RemoteDisconnected):
+                self.request(path)
+        self.assertIsNone(self.request(path)["latest_speech"])
 
     def test_streaming_and_export_no_local_paths(self):
         class Model:

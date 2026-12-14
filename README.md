@@ -68,6 +68,13 @@ systemctl list-timers --all | grep -i certbot
 certbot renew --cert-name jstp.joysundigitech.com --dry-run
 ```
 
+## P1 运行记录
+
+- 停止跟读时，将原有 JSON 分段写到临时文件，完整写入并关闭后再原子替换。仍在停止时保存，不改变跟读过程中收集的事件和记录格式。
+- 仅 `/api/diagnostics/latest` 对支持 gzip 的客户端压缩 1 KiB 及以上的成功响应。浏览器自动解压，下载的仍为 `JoySun_V04310_Workbench_*.json`。服务端保留完整记录，导出仍带最近 200 行和全部推理事件。旧文件无需转换。
+- 同一页面导出期间按钮锁定。如果跟读或录像正在收尾，会先等待。服务器同时只处理同一访客的一次导出，重叠请求返回 HTTP 409，页面提示稍后再试。总等待上限 60 秒，超时只中止导出请求，保留本地诊断并允许重试，不会取消保存。
+- 部署验收还会使用刚刚收尾的临时访客会话，经 HTTPS 解压并检查记录文件名、样本总数和停止事件。成功时可看到压缩前后字节数。对照旧记录时请在原浏览器刷新页面并导出一次，保留本站 Cookie。
+
 ## 更新与回退
 
 更新前先保存全部录像，备份 `/var/lib/jstp/data`。备份 SQLite 数据库和媒体时应暂停写入，保留整个目录。获取新提交后检出已审核的版本，再重复安装。发布脚本要求检出目录无未提交文件。依赖按版本单独安装，服务只指向当前版本。
@@ -84,6 +91,8 @@ git log -1 --oneline origin/main
 cd /root/JSTPrompter-api
 python3 -B deploy/jstp.py rollback
 ```
+
+P1 的回退基线是 `3fb2faeae1cb0adfbd9e280db47f341ba921eee7`。部署前用 `readlink -f /opt/jstp/current` 核对当前发布目录。保留该目录和 `readlink -f /opt/jstp/current/venv` 指向的实际环境。自动回退成功后不要再执行一次回退。
 
 首次上线回退会移除新增 Nginx 站点、服务及专用重载钩子，保留工作台数据、系统服务账号、证书和代码目录。DNS 记录仍在，停用期间该域名可能落到原来的默认站点，请按需撤销新增记录。升级回退恢复原来的版本链接、服务文件和本站配置。回退不会改写业务数据，已删除的台词和录像需从备份恢复。
 
@@ -107,4 +116,5 @@ python3 -B -m unittest discover -s tests
 node tests/web_handoff.mjs
 node tests/web_workflow.mjs
 node tests/web_transport.mjs
+node tests/web_export.mjs
 ```

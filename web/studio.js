@@ -29,8 +29,7 @@ async function api(path, method = 'GET', data) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
-  const stage = { '/api/health':'health', '/api/speech/status':'status',
-    '/api/diagnostics/latest':'diagnostics' }[path];
+  const stage = { '/api/health':'health', '/api/speech/status':'status' }[path];
   if (stage) return follower.transport.request(stage,path,init);
   const res = await fetch(path, init);
   const json = await res.json();
@@ -773,13 +772,12 @@ setInterval(() => {
     ? timecode(Date.now() - lastMedia.startedAt)
     : '00:00:00';
 }, 250);
-bind('exportDiagnostics','click',async()=>{
-  let server;
-  try {server=await api('/api/diagnostics/latest');}
-  catch(error) {server={error:error.message};}
+const exportButton = $('exportDiagnostics');
+function localDiagnostics() {
   const capture=media.snapshot();
-  const result={version:server.version || '0.4.3.10',createdAt:new Date().toISOString(),
-    browser:navigator.userAgent,media:media.getDiagnostics?.() || media.snapshot().captureDiagnostics || [],
+  const state=prompt.snapshot();
+  return {createdAt:new Date().toISOString(),
+    browser:navigator.userAgent,media:media.getDiagnostics?.() || capture.captureDiagnostics || [],
     capture:{cameraOn:capture.videoOn,audioOn:capture.audioOn,cameraAcquiring:!!capture.cameraAcquiring,
       cameraCount:capture.cameras.length,microphoneCount:capture.microphones.length,
       cameraSelection:capture.cameraId?'selected':'default',captureProfile:capture.captureProfile || null,
@@ -787,16 +785,67 @@ bind('exportDiagnostics','click',async()=>{
       requestedOutput:{ratio:capture.ratio,height:capture.height,fps:capture.fps},
       actualVideo:capture.actualVideo?{label:capture.actualVideo.label,width:capture.actualVideo.width,
         height:capture.actualVideo.height,frameRate:capture.actualVideo.frameRate}:null},
-    workflow:workflow.getDiagnostics(),prompt:{index:prompt.snapshot().index,mode:prompt.snapshot().mode,playing:prompt.snapshot().playing,
-      readingProgress:prompt.snapshot().readingProgress,seekRevision:prompt.snapshot().seekRevision,
-      alignmentLines:prompt.snapshot().alignmentLines,displayLines:prompt.snapshot().lines,
-      displayMaxChars:prompt.snapshot().displayMaxChars,displayMaxCharsPolicy:'whole_word_target',
-      layout:prompt.snapshot().layout},
-    speechTransport:follower.transport.diagnostics(),errors:runtimeErrors.slice(),server};
+    workflow:workflow.getDiagnostics(),prompt:{index:state.index,mode:state.mode,playing:state.playing,
+      readingProgress:state.readingProgress,seekRevision:state.seekRevision,
+      alignmentLines:state.alignmentLines,displayLines:state.lines,
+      displayMaxChars:state.displayMaxChars,displayMaxCharsPolicy:'whole_word_target',
+      layout:state.layout}};
+}
+function downloadDiagnostics(result) {
+  const link=document.createElement('a');
   const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));
-  const link=document.createElement('a');link.href=url;link.download='JoySun_V04310_Workbench_'+Date.now()+'.json';
-  document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
-  notify('已导出运行记录，含台词及识别内容，请妥善保管。');
+  try {
+    link.href=url;link.download='JoySun_V04310_Workbench_'+Date.now()+'.json';
+    document.body.append(link);link.click();
+  } finally {
+    link.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+}
+exportButton.addEventListener('click',async(event)=>{
+  // Ignore the second click of a double-click even if a small file is ready.
+  if(exportButton.disabled || event?.detail>1)return;
+  const label=exportButton.textContent;
+  exportButton.disabled=true;
+  exportButton.setAttribute('aria-busy','true');
+  // This deadline belongs only to the export. Never cancel a save or speech stop.
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),60000);
+  try {
+    const pending=[workflow.phase==='stopping' && workflow.recordTask,
+      follower.session?.stopPromise].filter(Boolean);
+    if(pending.length) {
+      exportButton.textContent='等待保存…';
+      await Promise.race([Promise.allSettled(pending),
+        new Promise(resolve=>controller.signal.addEventListener('abort',resolve,{once:true}))]);
+    }
+    exportButton.textContent='正在导出…';
+    const local=localDiagnostics();
+    let server;
+    try {
+      if(controller.signal.aborted)throw new Error('等待运行记录超时。');
+      server=await follower.transport.request('diagnostics','/api/diagnostics/latest',
+        {method:'GET',cache:'no-store',signal:controller.signal});
+    } catch(error) {
+      if(error.status===409) {
+        notify('已有运行记录正在导出，请稍后重试。');
+        return;
+      }
+      server={error:controller.signal.aborted?'等待运行记录超时。':error.message};
+    }
+    downloadDiagnostics({version:server.version || '0.4.3.10',...local,
+      speechTransport:follower.transport.diagnostics(),errors:runtimeErrors.slice(),server});
+    if(server.error || server.latest_speech?.error)
+      notify('服务端记录未完整获取，已导出本地诊断，请稍后重试。',true);
+    else notify('已导出运行记录，含台词及识别内容，请妥善保管。');
+  } catch(error) {
+    notify('运行记录导出失败，请重试。',true);
+  } finally {
+    clearTimeout(timer);
+    exportButton.textContent=label;
+    exportButton.removeAttribute('aria-busy');
+    exportButton.disabled=false;
+  }
 });
 async function init() {
   const health = await api('/api/health');

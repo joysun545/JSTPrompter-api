@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import grp
+import gzip
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ import subprocess as sp
 import sys
 import tempfile
 import time
+import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
 DEPLOY = ROOT / "deploy"
@@ -123,8 +125,25 @@ def request(host, uri, *, prepare=False, guest=None, data=None):
             cmd += ["-H", "Content-Type: application/octet-stream", "--data-binary", "@" + str(packet)]
         else:
             cmd += ["-H", "Content-Type: application/json", "-d", json.dumps(data)]
+    export = guest is not None and uri == "/api/diagnostics/latest"
+    if export:
+        # Capture the wire representation. The normal curl helper reads text.
+        headers, body = guest / "headers", guest / "report.gz"
+        cmd += ["-H", "Accept-Encoding: gzip", "-D", headers, "-o", body]
     output = run(*cmd, capture=True)
-    return int(output[-3:]), output[:-3]
+    code = int(output[-3:])
+    if export and code == 200:
+        require(re.search(r"(?im)^content-encoding:[ \t]*gzip[ \t]*$", headers.read_text(encoding="latin1")),
+                "运行记录未通过 HTTPS 返回 gzip。")
+        compressed = body.read_bytes()
+        try:
+            decoded = gzip.decompress(compressed)
+        except (gzip.BadGzipFile, EOFError, zlib.error):
+            raise RuntimeError("运行记录 gzip 数据损坏或传输不完整。") from None
+        require(len(compressed) < len(decoded), "运行记录未有效压缩。")
+        print(f"运行记录 gzip 传输 {len(decoded)} → {len(compressed)} 字节")
+        return code, decoded.decode("utf-8")
+    return code, output[:-3]
 
 
 def old_routes():
@@ -391,6 +410,15 @@ def check_stream(instance):
         final = send("收尾", path + "/stop", {})
         require(final.get("final") and final.get("inferred_samples") == 57600
                 and final.get("discarded_samples") == 0, "提词器尾包检查失败。")
+        report = send("运行记录导出", "/api/diagnostics/latest")
+        info = report.get("latest_speech_info") or {}
+        speech = report.get("latest_speech") or {}
+        require(report.get("instance") == instance and info.get("current_process")
+                and info.get("file_name") == final.get("diagnostics_file")
+                and (info.get("file_name") or "").endswith(f"_{sid}.json")
+                and speech.get("audio_samples") == 57600 and speech.get("discarded_samples") == 0
+                and speech.get("rows") and speech["rows"][-1].get("event") == "stop"
+                and "runtime" not in speech, "未能导出本次跟读的完整收尾记录。")
         same_instance()
         require(send("语音就绪检查", "/api/speech/status").get("ready"), "推理结束后模型未保持就绪。")
         print("跟读验收通过，18 包、6 个推理窗口、停顿、恢复和收尾，耗时 ms", durations)
@@ -425,7 +453,7 @@ def verify(before):
     run("systemctl", "show", "jstp", "-p", "NRestarts", "-p", "MemoryCurrent",
         "-p", "MemoryPeak", "-p", "MemoryMax")
     require(before == old_routes(), "其他站点返回状态发生变化。")
-    print("PASS  HTTPS 免登录、主页、访客录像隔离、FunASR 连续推理及原站入口检查通过。")
+    print("PASS  HTTPS 免登录、主页、访客录像隔离、FunASR 连续推理、运行记录 gzip 导出及原站入口检查通过。")
 
 
 def install(site, ipv6, before, *, reuse_venv=False):

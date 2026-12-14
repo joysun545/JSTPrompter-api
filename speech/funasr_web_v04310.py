@@ -652,7 +652,10 @@ class FunASRWebService:
                         "rows": session.rows}
             tmp = path.with_suffix(".tmp")
             try:
-                tmp.write_text(json.dumps(document, ensure_ascii=False, indent=2), encoding="utf-8")
+                # Keep the existing UTF-8 format without building a second
+                # in-memory copy of the whole session during stop.
+                with tmp.open("w", encoding="utf-8") as out:
+                    json.dump(document, out, ensure_ascii=False, indent=2)
                 tmp.replace(path)
             finally:
                 tmp.unlink(missing_ok=True)

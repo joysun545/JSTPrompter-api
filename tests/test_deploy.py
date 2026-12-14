@@ -1,5 +1,6 @@
 """Run transaction checks in temporary directories, never touch a real service."""
 import contextlib
+import gzip
 import io
 from pathlib import Path
 import tempfile
@@ -90,6 +91,30 @@ class Plan(unittest.TestCase):
             self.assertNotIn("input", call.call_args.kwargs)
             for field in ("Authorization", "Cookie", "--user"):
                 self.assertNotIn(field, str(call.call_args.args))
+
+    def test_export_check_requires_valid_gzip_over_https(self):
+        plain = '{"text":"' + '跟读' * 500 + '"}'
+        wire = gzip.compress(plain.encode("utf-8"))
+        encoding = "Content-Encoding: gzip"
+
+        def curl(*args, **kwargs):
+            self.assertIn("Accept-Encoding: gzip", args)
+            Path(args[args.index("-D") + 1]).write_bytes((encoding + "\r\n").encode())
+            Path(args[args.index("-o") + 1]).write_bytes(wire)
+            return "200"
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(d, "run", side_effect=curl), \
+                contextlib.redirect_stdout(io.StringIO()):
+            def check():
+                return d.request(d.HOST, "/api/diagnostics/latest", guest=Path(tmp))
+
+            self.assertEqual(check(), (200, plain))
+            wire = wire[:-4]
+            with self.assertRaisesRegex(RuntimeError, "传输不完整"):
+                check()
+            encoding = "Content-Type: application/json"
+            with self.assertRaisesRegex(RuntimeError, "gzip"):
+                check()
 
     def test_verify_requires_guest_backend_and_empty_initial_video_list(self):
         health = (200, '{"app":"joysun.teleprompter.server","access":"guest","instance":"worker1"}')

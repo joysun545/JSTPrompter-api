@@ -98,7 +98,9 @@ class SpeechTransport {
     const detail=event.status===429 ? "请求过于频繁，请稍后重试。" :
       [404,410].includes(event.status) && ["audio","seek","stop"].includes(stage)
         ? "语音会话已失效，请重新开始提词。" : explanations[problem];
-    throw new Error(operations[stage]+"失败"+status+"，"+detail);
+    const error=new Error(operations[stage]+"失败"+status+"，"+detail);
+    if(stage==="diagnostics")error.status=event.status;
+    throw error;
   }
 }
 
