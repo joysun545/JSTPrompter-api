@@ -1,0 +1,6 @@
+# Install matching CPU builds of torch and torchaudio first (see deploy/).
+funasr==1.4.29
+modelscope>=1.20.0,<2
+numpy>=1.26,<3
+soundfile>=0.12.1,<1
+kaldi-native-fbank>=1.20,<2

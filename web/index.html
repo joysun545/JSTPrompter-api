@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#111414" />
+    <title>JoySun Teleprompter V0.4.3.10</title>
+    <link rel="stylesheet" href="/studio.css" />
+    <link rel="stylesheet" href="/prompt.css" />
+    <link rel="stylesheet" href="/workspace.css" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body data-ui-revision="layout-r1">
+    <aside class="rail">
+      <button class="brand" id="appSwitcher" type="button" aria-haspopup="dialog" aria-controls="apps" title="打开 JoySun 应用导航">
+        <span class="brandmark" aria-hidden="true"></span>
+        <span><strong>JoySun DigiTech</strong><small>智能提词器</small></span>
+        <i data-i="chevron"></i>
+      </button>
+      <nav aria-label="工作区导航">
+        <h2>工作区</h2>
+        <button class="nav active" data-page="studio">
+          <i data-i="studio"></i><span>拍摄工作台</span>
+        </button>
+        <button class="nav" id="navFull"><i data-i="expand"></i><span>全屏提词</span></button>
+        <h2>服务器素材</h2>
+        <button class="button light script-switch" id="changeScript">
+          <i data-i="switch"></i><span>切换台词</span>
+        </button>
+        <button class="nav" data-page="scripts"><i data-i="text"></i><span>我的台词</span></button>
+        <button class="nav" data-page="videos"><i data-i="film"></i><span>我的录像</span></button>
+      </nav>
+      <div class="railfoot" aria-label="服务状态与运行记录">
+        <span class="online" id="connection"><span class="dot"></span> 正在连接</span>
+        <button id="exportDiagnostics" class="diagnostic-export" type="button">导出运行记录</button>
+      </div>
+    </aside>
+    <main aria-label="智能提词器工作台">
+      <section id="studioView">
+        <div class="workgrid">
+          <div class="workmain">
+            <section class="panel monitor">
+              <div class="panelhead">
+                <h2><i data-i="focus"></i>取景监视器</h2>
+                <div class="mini-tools">
+                  <span id="formatSummary">9:16 · 1080p</span
+                  ><button class="iconbtn" id="fullBtn" title="全屏提词" aria-label="全屏提词">
+                    <i data-i="expand"></i>
+                  </button>
+                </div>
+              </div>
+              <div id="stage">
+                <div id="frame">
+                  <div class="testcard">
+                    <div class="calibration"></div>
+                    <div class="crossmark"></div>
+                    <div class="bars"></div>
+                  </div>
+                  <video id="preview" muted playsinline autoplay></video>
+                  <div class="corners"></div>
+                </div>
+                <div class="monitorTag">
+                  <span id="liveDot" class="dot"></span><span id="monitorState">摄像头待机</span>
+                </div>
+                <div class="tc" id="stageTC">00:00:00</div>
+                <div id="promptBox">
+                  <button id="drag" aria-label="拖动提词区" title="拖动提词区">
+                    <span></span>
+                  </button>
+                  <div id="prompt"></div>
+                  <div
+                    id="resize"
+                    role="slider"
+                    aria-label="调节提词区大小"
+                    aria-valuemin="40"
+                    aria-valuemax="98"
+                    aria-valuenow="76"
+                    tabindex="0"
+                    title="拖动调整大小，或用左右方向键调宽度"
+                  ></div>
+                </div>
+                <button class="enablecamera" id="camQuick">
+                  <i data-i="camera"></i>开启摄像头
+                </button>
+              </div>
+              <div class="transport">
+                <div class="transportLeft">
+                  <button class="iconbtn" id="prev" title="上一行（↑）" aria-label="上一行">
+                    <i data-i="prev"></i></button
+                  ><button id="play" class="playbtn" title="播放或暂停提词（空格）">
+                    <i data-i="play"></i><span>开始提词</span></button
+                  ><button class="iconbtn" id="next" title="下一行（↓）" aria-label="下一行">
+                    <i data-i="next"></i>
+                  </button>
+                </div>
+                <button class="recordbtn" id="record" title="录像将分段上传并保存到服务器">
+                  <span class="recicon"></span><b id="recordLabel">开始录制</b>
+                </button>
+              </div>
+              <div class="signalbar">
+                <span id="cameraState"><i data-i="camera"></i><span>摄像头未开启</span></span
+                ><button id="micQuick" title="开启或关闭麦克风">
+                  <i data-i="mic"></i><span id="micState">麦克风未开启</span
+                  ><span class="meter"><b id="micMeter"></b></span>
+                </button>
+              </div>
+            </section>
+            <section class="panel scriptPanel">
+              <div class="panelhead">
+                <h2><i data-i="lines"></i>当前台词</h2>
+                <button id="editCurrent" class="textbtn"><i data-i="edit"></i>编辑台词</button>
+              </div>
+              <div class="scriptSummary">
+                <div class="episode" id="epLabel">文稿</div>
+                <div class="scriptName">
+                  <h3 id="scriptTitle">正在读取台词…</h3>
+                  <span id="scriptStats"></span>
+                </div>
+                <button class="iconbtn" id="reset" title="回到第一行" aria-label="回到第一行">
+                  <i data-i="reset"></i>
+                </button>
+              </div>
+              <div class="cueprogress"><div id="cueProgress"></div></div>
+              <div class="cuelist" id="cueList" aria-label="点击定位提词"></div>
+            </section>
+          </div>
+          <aside class="panel inspector">
+            <div class="panelhead">
+              <h2><i data-i="sliders"></i>工作台设置</h2>
+            </div>
+            <div class="tabs">
+              <button class="selected" data-tab="prompt">提词设置</button
+              ><button data-tab="device">拍摄设备</button>
+            </div>
+            <div class="settings" id="promptSettings">
+              <div class="group">
+                <h3>播放模式</h3>
+                <div class="modes" id="modes">
+                  <button data-mode="auto" class="selected"><i data-i="scroll"></i>匀速</button
+                  ><button data-mode="speech"><i data-i="wave"></i>跟读</button
+                  ><button data-mode="manual"><i data-i="hand"></i>手动</button>
+                </div>
+                <p id="modeHint" class="hint">按设定字速连续播放，空格暂停。</p>
+                <div class="speechinfo" id="speechInfo" hidden>
+                  <span id="speechStatus">正在检查语音引擎</span>
+                  <p id="transcript" aria-live="polite"></p>
+                </div>
+              </div>
+              <div class="group">
+                <h3>提词显示</h3>
+                <label class="rangefield" for="fontSize"
+                  ><span>文字大小</span><output id="fontSizeOut"></output
+                  ><input id="fontSize" type="range" min="16" max="64" step="1"
+                /></label>
+                <label class="rangefield" for="opacity"
+                  ><span>背景不透明度</span><output id="opacityOut"></output
+                  ><input id="opacity" type="range" min="0" max="100"
+                /></label>
+                <label class="rangefield" for="speed"
+                  ><span>滚动速度</span><output id="speedOut"></output
+                  ><input id="speed" type="range" min="50" max="500" step="1"
+                /></label>
+                <label class="rangefield" for="lineHeight"
+                  ><span>行距倍数</span><output id="lineHeightOut"></output
+                  ><input id="lineHeight" type="range" min="1" max="2.4" step=".1"
+                /></label>
+                <div class="setrow">
+                  <span>文字颜色</span>
+                  <div id="swatches" class="swatches">
+                    <button data-color="#ffffff" style="--sw: #fff" aria-label="白色"></button
+                    ><button data-color="#cef36a" style="--sw: #cef36a" aria-label="青柠色"></button
+                    ><button data-color="#ffdc6f" style="--sw: #ffdc6f" aria-label="黄色"></button
+                    ><button
+                      data-color="#72dbef"
+                      style="--sw: #72dbef"
+                      aria-label="青蓝色"
+                    ></button>
+                  </div>
+                </div>
+              </div>
+              <div class="group switches">
+                <label
+                  ><span>阅读提示线</span><input id="guide" type="checkbox" class="toggle" /></label
+                ><label
+                  ><span>提词文字镜像</span
+                  ><input id="mirror" type="checkbox" class="toggle" /></label
+                ><label
+                  ><span>循环提词</span><input id="loop" type="checkbox" class="toggle"
+                /></label>
+              </div>
+            </div>
+            <div class="settings" id="deviceSettings" hidden>
+              <div class="group">
+                <div class="groupheader">
+                  <h3>输入设备</h3>
+                  <button class="textbtn" id="refreshDevices"><i data-i="reset"></i>刷新</button>
+                </div>
+                <label class="selectline">摄像头<select id="cameraSelect"></select></label>
+                <button class="devicebtn" id="camToggle">开启摄像头</button>
+                <label class="selectline">麦克风<select id="micSelect"></select></label>
+                <button class="devicebtn" id="micToggle">开启麦克风</button>
+                <p class="hint" id="inputHint">授权后可选择内置或外接设备。录像将分段上传并保存到服务器。</p>
+              </div>
+              <div class="group">
+                <h3>录制参数</h3>
+                <label class="selectline"
+                  >画面比例<select id="ratio">
+                    <option>9:16</option>
+                    <option>16:9</option>
+                    <option>3:4</option>
+                    <option>1:1</option>
+                  </select></label
+                >
+                <div class="twoCols">
+                  <label class="selectline"
+                    >目标短边<select id="height">
+                      <option value="720">720p</option>
+                      <option value="1080">1080p</option>
+                      <option value="1440">1440p</option>
+                    </select></label
+                  ><label class="selectline"
+                    >目标帧率<select id="fps">
+                      <option value="25">25 FPS</option>
+                      <option value="30">30 FPS</option>
+                      <option value="60">60 FPS</option>
+                    </select></label
+                  >
+                </div>
+                <label class="selectline"
+                  >录制倒计时<select id="countdown">
+                    <option value="0">立即开始</option>
+                    <option value="3">3 秒</option>
+                    <option value="5">5 秒</option>
+                    <option value="10">10 秒</option>
+                  </select></label
+                >
+              </div>
+              <div class="group switches">
+                <label
+                  ><span>摄像预览镜像</span><input id="videoMirror" type="checkbox" class="toggle"
+                /></label>
+              </div>
+              <p class="hint" id="actualVideo">实际输入参数在摄像头开启后显示。</p>
+            </div>
+          </aside>
+        </div>
+      </section>
+      <section id="libraryView" hidden>
+        <div class="libraryTools">
+          <input type="search" id="filter" aria-label="搜索我的素材" placeholder="搜索台词" />
+          <div>
+            <button class="button" id="importScript"><i data-i="import"></i>导入 TXT</button
+            ><input id="importFile" type="file" accept=".txt,text/plain" hidden /><button
+              class="button light"
+              id="addScript"
+            >
+              <i data-i="plus"></i>新建台词
+            </button>
+          </div>
+        </div>
+        <div id="libraryList"></div>
+      </section>
+    </main>
+    <dialog id="apps" aria-labelledby="appsTitle">
+      <div class="modalhead">
+        <h2 id="appsTitle">JoySun 应用导航</h2>
+        <button type="button" class="iconbtn" data-close="apps" aria-label="关闭"><i data-i="x"></i></button>
+      </div>
+      <a href="https://joysundigitech.com/" target="_blank" rel="noopener noreferrer">周山数字科技</a>
+      <a href="https://pldp.joysundigitech.com/" target="_blank" rel="noopener noreferrer">产品生命周期数据平台</a>
+      <a href="https://oicp.joysundigitech.com/oicp/" target="_blank" rel="noopener noreferrer">油茶产业链平台</a>
+      <a href="https://ebook.joysundigitech.com/ebook/" target="_blank" rel="noopener noreferrer">电子书</a>
+    </dialog>
+    <dialog id="editor">
+      <form id="editForm">
+        <div class="modalhead">
+          <h2>编辑台词</h2>
+          <button type="button" class="iconbtn" data-close="editor" aria-label="关闭">
+            <i data-i="x"></i>
+          </button>
+        </div>
+        <label class="selectline">标题<input required maxlength="150" id="editTitle" /></label
+        ><label class="selectline"
+          >口播正文<textarea required maxlength="100000" id="editBody" rows="13"></textarea>
+        </label>
+        <div class="modalfoot">
+          <span id="wordCount"></span><span>台词将保存到服务器</span><button class="button light">保存台词</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="player">
+      <div class="modalhead">
+        <h2 id="playTitle">录像预览</h2>
+        <button class="iconbtn" data-close="player" aria-label="关闭"><i data-i="x"></i></button>
+      </div>
+      <video controls playsinline id="takePlayer"></video>
+    </dialog>
+    <div class="toast" role="status" id="toast" hidden></div>
+    <script type="module" src="/studio.js"></script>
+  </body>
+</html>

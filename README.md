@@ -1,2 +1,96 @@
 # JSTPrompter-api
-智能提词器录像
+
+智能提词器录像 · JoySun DigiTech 单工作台服务器版
+
+基于 V0.4.3.10 完整源码整理。浏览器负责摄像头、麦克风、提词显示和编码，服务器负责 FunASR Streaming、行级对齐、提示进度与持久化。录制会把视频分片上传到服务器。此版本供一名操作者使用，知道同一个工作台密码的人能查看、修改、删除同一批素材。请勿把账号当作多人会员系统使用。
+
+## 路由
+
+| 服务 | 入口 |
+| --- | --- |
+| 智能提词器 | https://jstp.joysundigitech.com/ |
+| 提词器兼容入口 | https://jstp.joysundigitech.com/jstp/ 重定向到本站根路径 |
+| 数字科技门户 | https://joysundigitech.com/ |
+| 产品生命周期数据平台 | https://pldp.joysundigitech.com/ |
+| 油茶产业链平台 | https://oicp.joysundigitech.com/oicp/ |
+| 电子书 | https://ebook.joysundigitech.com/ebook/ |
+
+工作台左上角品牌按钮打开应用导航，各入口在新标签页打开。提词器全部 API 放在同域的 `/api/`，按独立主机名分流。旧入口、门户页面、其他项目、会话和数据库都保持独立。其他站点可直接引用第一行网址。没有跨站授权、账号同步或小程序代码。
+
+## 部署
+
+面向已运行 Nginx 和 systemd 的 Ubuntu 22.04 / 24.04 或同类 Debian 环境，使用系统 Python 3.10–3.12、CPU 和独立 venv。按以下顺序在服务器上以 root 执行。首次下载依赖与模型需要访问系统软件源、Python 包源、PyTorch CPU 和 ModelScope。建议预留至少 8 GiB 磁盘及数 GiB 可用内存，另计视频容量，实际负载以现场为准。
+
+1. 先为 `jstp` 添加指向现有主机公网 IPv4 的 A 记录。若有 AAAA，须确认本机 IPv6 与防火墙均已正确配置。保留其他域名。外网只需既有 HTTP/HTTPS 入口，内部端口 18765 无需对外开放。
+2. 使用干净的 Git 检出。正式发布时在安装前用 `git switch --detach 提交哈希` 固定审核过的版本。以下首装命令不会覆盖已有目录。
+
+```bash
+git clone https://github.com/joysun545/JSTPrompter-api.git /root/JSTPrompter-api
+cd /root/JSTPrompter-api
+bash deploy/dependencies.sh
+python3 -B deploy/jstp.py check
+```
+
+3. 核对预检中的磁盘、可用内存、DNS、站点文件及原站响应，确认没有正在进行的录制。依赖脚本仅请求补齐缺失的系统包，如 apt 显示待操作列表，请先检查。没有安装或替换 Nginx 的步骤。首次部署与后续更新均运行下列命令。
+
+```bash
+cd /root/JSTPrompter-api
+python3 -B deploy/jstp.py install
+```
+
+4. 按提示为工作台账号 `joysun` 设定独立的 12–72 位英文、数字或符号密码。不要使用主机登录密码。没有专用证书时脚本临时启用本域的 HTTP 验证目录，调用 Certbot webroot 单独申请证书。按现场提示填写邮箱并自行决定是否接受条款。已有同名专用证书时检查有效期与域名。不会申请替换其他站点的证书。
+5. 看到 `PASS` 和最终部署版本后再访问工作台。脚本从本机使用目标域名和 TLS 验证 HTTPS、未登录拦截、登录、首页、健康检查和真实模型加载，并对照原站响应码、类型、跳转目标路径和已知首页标记。部署检查覆盖服务器本机的 HTTPS 路由，公网 DNS、摄像头、实际识别延迟和上传带宽仍要从用户设备确认。
+6. 浏览器验收只需用新稿试读几句，停顿后接读并录制约 10–15 秒，观察提示线、末字和停止保存，在“我的录像”回放并下载。浏览器要为新域名单独授权麦克风与摄像头。出现保存超时请先按页面提示下载当次录像，避免刷新丢失未保存数据。
+
+如需再次检查，执行下列命令。查看日志时请自行遮盖私密信息，勿外发完整 Nginx 配置、密钥或原始诊断文件。
+
+```bash
+cd /root/JSTPrompter-api
+python3 -B deploy/jstp.py verify
+systemctl status jstp --no-pager
+journalctl -u jstp -n 50 --no-pager
+systemctl list-timers --all | grep -i certbot
+```
+
+如使用 cron 或其他续签机制，请确认其覆盖新证书。续签后仅本域的 Certbot 钩子会为它执行 Nginx 配置检查与平滑重载。可以单独验证续签。
+
+```bash
+certbot renew --cert-name jstp.joysundigitech.com --dry-run
+```
+
+## 更新与回退
+
+更新前先保存全部录像，备份 `/var/lib/jstp/data`。备份 SQLite 数据库和媒体时应暂停写入，保留整个目录。获取新提交后检出已审核的版本，再重复安装。发布脚本要求检出目录无未提交文件。依赖按版本单独安装，服务只指向当前版本。
+
+```bash
+cd /root/JSTPrompter-api
+git fetch origin main
+git log -1 --oneline origin/main
+```
+
+在该目录执行 `git switch --detach 已审核的提交号` 和 `python3 -B deploy/jstp.py install`。安装阶段失败会尝试撤回本站的配置与版本切换。中断留下 pending 记录时先执行以下回退命令。正常成功部署保留一次回退。
+
+```bash
+cd /root/JSTPrompter-api
+python3 -B deploy/jstp.py rollback
+```
+
+首次上线回退会移除新增 Nginx 站点、服务及专用重载钩子，保留工作台数据、服务账号、密码、证书和代码目录。DNS 记录仍在，停用期间该域名可能落到原来的默认站点，请按需撤销新增记录。升级回退恢复原来的版本链接、服务文件和本站配置。回退不会改写业务数据，已删除的台词和录像需从备份恢复。
+
+## 边界与维护
+
+- `/opt/jstp/releases/<commit>` 存放发布版本，`/opt/jstp/current` 指向当前版本。`/var/lib/jstp/data` 持久保存台词数据库、视频及包含原稿和识别文本的运行记录。旧记录不会自动清空，请管理磁盘并定期备份。新增视频分片写入后须至少保留 1 GiB 可用空间。模型缓存位于 `/var/lib/jstp` 下。没有上传开发机已有的台词、媒体或运行历史。
+- 新建 `jstp.service` 使用非 root 用户，只监听 `127.0.0.1:18765`。systemd 将 CPU 配额限制在两个核心的计算量，并设置内存上限为主机的 60%，实际约束依赖服务器的 cgroup 配置。请在低负载时首次部署。不要同时开启多个服务副本，实时语音状态保存在进程中。
+- Nginx 使用 HTTPS 和独立 Basic 认证，代理向应用传递登录身份和服务端随机密钥。浏览器写入必须来自本站。不要把 `/etc/jstp`、`nginx -T` 全量输出、开发机数据目录、模型或录制文件加入 Git。
+- 发布时只新增标准站点目录中的 `zzzz-jstp.conf`。发现同名站点、冲突路径、端口被占或原站异常时停止。原有站点配置只读，Nginx 重载前执行语法检查。
+- 运行时代码保留 FunASR Streaming、V2.1、P2.6、分词分行、暂停和逐行推进、末字上色、恢复后交接及录像保存。部分带较早版本号的模块是当前实现的基类或实际依赖。若只需停用 V0.4.3.10 的恢复后交接，在 `/etc/jstp/options.env` 中单独设置 `JOYSUN_RESUME_HANDOFF=0`，保存后在空闲时执行 `systemctl restart jstp`。撤掉该设置后重启即可恢复。
+
+## 离线测试
+
+Python 需安装 NumPy，前端测试使用 Node.js 22.7+ 或 24。以下测试仅使用临时数据、合成音频和模拟识别结果。部署事务测试不需要系统管理权限。
+
+```bash
+python3 -B -m unittest discover -s tests
+node tests/web_handoff.mjs
+node tests/web_workflow.mjs
+```

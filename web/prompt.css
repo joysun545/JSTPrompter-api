@@ -1,0 +1,63 @@
+.js-prompt-host { isolation: isolate; }
+.js-prompt-screen {
+  position: relative; width: 100%; height: 100%; overflow: hidden; border-radius: inherit;
+  text-align: left; color: var(--prompt-color, #fff); background: rgba(9,14,14,var(--prompt-alpha,.58));
+  font-family: "Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+}
+.js-prompt-window { position: absolute; inset: 0; overflow: hidden; }
+.js-prompt-mover { position: absolute; width: 100%; top: 0; transition-property: transform; transition-timing-function: ease-out; will-change: transform; }
+.js-prompt-reel { position: relative; padding: 0 clamp(14px,5%,54px); }
+.js-prompt-reel.is-mirrored { transform: scaleX(-1); }
+.js-prompt-line {
+  margin: 0; padding: .08em 0; font-size: var(--prompt-effective-size,var(--prompt-size,32px)); line-height: var(--prompt-leading,1.55);
+  font-weight: 550; color: inherit; opacity: .73; overflow-wrap: normal; white-space: pre; word-break: normal;
+  letter-spacing: .014em; text-shadow: 0 1px 2px rgb(0 0 0 / .35);
+}
+.js-prompt-line.is-current { opacity: 1; font-weight: 720; }
+.js-prompt-line.is-before { opacity: .42; }
+.js-prompt-char { color: inherit; }
+.js-prompt-char.is-read { color: #9fe5b3; }
+.js-prompt-marker { pointer-events: none; position: absolute; top:40%; left:3%; right:3%; height:1px; background:rgb(251 120 103 / .72); }
+.js-prompt-marker::before { content:''; position:absolute; left:0; top:-3px; width:0; height:0; border-top:3.5px solid transparent; border-bottom:3.5px solid transparent; border-left:5px solid #fc927f; }
+.js-prompt-empty { position: absolute; inset: 0; display: grid; place-content:center; font-size: 14px; color: #ccc; }
+.js-prompt-screen [hidden], .js-prompt-fullbar { display: none; }
+.js-prompt-host { min-width: 0; min-height: 0; }
+#stage:fullscreen {
+  position: fixed !important; inset: 0 !important; z-index: 99999 !important;
+  width: 100vw !important; height: 100vh !important; max-height: none !important;
+  margin: 0 !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important;
+  overflow: hidden !important; background: #000 !important; display: block !important;
+}
+#stage:fullscreen #frame {
+  position: absolute !important; inset: 0 !important; width: 100% !important; height: 100% !important;
+  max-width: none !important; max-height: none !important; aspect-ratio: auto !important;
+  outline: 0 !important; box-shadow: none !important; background: #000 !important;
+}
+#stage:fullscreen #preview, #stage:fullscreen .testcard, #stage:fullscreen .corners {
+  width: 100% !important; height: 100% !important; object-fit: cover !important;
+}
+#stage:fullscreen #promptBox {
+  position: absolute !important; inset: 0 !important; left: 0 !important; top: 0 !important;
+  width: 100% !important; height: 100% !important; min-height: 0 !important;
+  border: 0 !important; border-radius: 0 !important; z-index: 5 !important;
+}
+#stage:fullscreen #prompt, #stage:fullscreen .js-prompt-host, #stage:fullscreen .js-prompt-screen {
+  width: 100% !important; height: 100% !important; border-radius: 0 !important;
+}
+#stage:fullscreen #drag, #stage:fullscreen #resize { display: none !important; }
+#stage:fullscreen .js-prompt-window { inset: 0 0 68px; }
+#stage:fullscreen .js-prompt-reel { padding-inline: clamp(30px,8vw,150px); }
+#stage:fullscreen .js-prompt-line { font-size: var(--prompt-effective-size,max(1.6em,var(--prompt-size))); }
+#stage:fullscreen .js-prompt-marker { left: 4vw; }
+#stage:fullscreen .js-prompt-fullbar {
+  position: absolute; bottom: 0; left: 0; right: 0; min-height: 60px; display: flex;
+  align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; padding: 8px 20px;
+  background: rgb(12 18 24 / .78); color: #f5f8f0; font-size:14px; box-sizing:border-box;
+  z-index: 10;
+}
+.js-prompt-fulltitle { max-width:30vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+.js-prompt-fullpos { margin-right: 7px; color: #c2cab9; font-variant-numeric: tabular-nums; }
+.js-prompt-button { border: 1px solid #525a50; border-radius:7px; background: #2b332b; color: #f5f8f0; font:inherit; padding:6px 12px; cursor:pointer; }
+.js-prompt-button.is-recording { border-color:#ef4444; color:#fecaca; }
+.js-prompt-button:disabled { opacity:.45; cursor:not-allowed; }
+.js-prompt-button:hover, .js-prompt-button:focus-visible { border-color: #cef36a; color:#cef36a; }

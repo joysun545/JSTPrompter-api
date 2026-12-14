@@ -1,0 +1,149 @@
+"""Loopback smoke tests for the authenticated proxy contract. No model download."""
+import http.client
+import json
+import secrets
+import tempfile
+import threading
+import unittest
+
+from server import HOST, IDENTITY, VERSION, StudioServer
+
+
+class ServerTests(unittest.TestCase):
+    def setUp(self):
+        with tempfile.TemporaryDirectory() as path:
+            with self.assertRaises(ValueError):
+                StudioServer(path, "", port=0)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        key = secrets.token_hex(32)
+        self.headers = {"Host": HOST, "X-Forwarded-Proto": "https",
+                        "X-JSTP-User": "tester", "X-JSTP-Key": key}
+        self.origin = "https://" + HOST
+        self.server = StudioServer(folder.name, key, port=0)
+        self.addCleanup(self.server.server_close)
+        self.thread = threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True)
+        self.thread.start()
+        self.addCleanup(self.thread.join)
+        self.addCleanup(self.server.shutdown)
+
+    def request(self, path, method="GET", data=None, *, headers=None, status=200):
+        h = self.headers.copy()
+        if method not in ("GET", "HEAD"):
+            h["Origin"] = self.origin
+        if isinstance(data, dict):
+            data = json.dumps(data).encode()
+            h["Content-Type"] = "application/json"
+        elif isinstance(data, bytes):
+            h["Content-Type"] = "application/octet-stream"
+        if headers:
+            for k, v in headers.items():
+                if v is None:
+                    h.pop(k, None)
+                else:
+                    h[k] = v
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        try:
+            conn.request(method, path, data, h)
+            response = conn.getresponse()
+            body = response.read()
+            self.assertEqual(response.status, status, body[:300])
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertNotIn(self.headers["X-JSTP-Key"].encode(), body)
+            self.response = response.headers
+            if body and self.response.get_content_type() == "application/json":
+                return json.loads(body)
+            return body
+        finally:
+            conn.close()
+
+    def test_trusted_proxy_and_static_scope(self):
+        self.assertEqual(self.server.server_address[0], "127.0.0.1")
+        self.assertEqual(self.request("/api/health"), {"app": IDENTITY, "version": VERSION})
+        self.assertEqual(self.response["Referrer-Policy"], "same-origin")
+        for field in self.headers:
+            self.request("/api/scripts", headers={field: None}, status=403)
+        for path in ("/", "/api/health", "/api/videos", "/api/speech/status", "/api/diagnostics/latest"):
+            self.request(path, headers={"X-JSTP-Key": "invalid"}, status=403)
+        self.request("/", headers={"X-Forwarded-Proto": "http"}, status=403)
+        self.request("/", headers={"Host": "example.org"}, status=403)
+        self.assertIn(b"studio.js", self.request("/"))
+        self.assertTrue(self.request("/studio.js"))
+        for path in ("/../server.py", "/%2e%2e/storage.py", "/.env", "/web/index.html",
+                     "/%2e%2e%2fprivate.js", "/data/studio.sqlite3", "/api/overlay"):
+            self.request(path, status=404)
+
+    def test_only_same_origin_can_change_data(self):
+        content = {"title": "试读", "body": "今天晴天。"}
+        scripts = self.request("/api/scripts")
+        for origin in (None, "null", "http://" + HOST, "https://example.org", "https://pldp.joysundigitech.com"):
+            self.request("/api/scripts", "POST", content, headers={"Origin": origin}, status=403)
+        self.request("/api/scripts", "POST", content, headers={"Sec-Fetch-Site": "cross-site"}, status=403)
+        self.assertEqual(scripts, self.request("/api/scripts"))
+        created = self.request("/api/scripts", "POST", content, status=201)
+        path = "/api/scripts/" + created["id"]
+        updated = self.request(path, "PUT", {**content, "revision": 1})
+        self.assertEqual(updated["revision"], 2)
+        self.request(path, "DELETE", {"revision": 1}, status=409)
+        self.request(path, "DELETE", {"revision": 2})
+        self.assertEqual(scripts, self.request("/api/scripts"))
+
+    def test_save_play_download_and_delete(self):
+        take = self.request("/api/recordings", "POST", {
+            "title": "试拍", "mime": "video/webm;codecs=vp8,opus",
+            "width": 1080, "height": 1920, "fps": 30}, status=201)
+        path = "/api/recordings/" + take["id"]
+        video = "/api/videos/" + take["id"] + "/file"
+        self.request(path + "/chunks/0", "PUT", b"first")
+        self.request(path + "/chunks/0", "PUT", b"first")
+        self.request(path + "/chunks/0", "PUT", b"retry", status=409)
+        self.request(path + "/chunks/1", "PUT", b"last")
+        finish = {"count": 2, "duration_ms": 2500}
+        result = self.request(path + "/finish", "POST", finish)
+        self.assertEqual(result["bytes"], 9)
+        self.assertEqual(result, self.request(path + "/finish", "POST", finish))
+        self.assertEqual(self.request("/api/videos"), [result])
+        self.assertEqual(self.request(video, headers={"Range": "bytes=3-6"}, status=206), b"stla")
+        self.assertEqual(self.response["Content-Range"], "bytes 3-6/9")
+        self.request(video, headers={"Range": "bytes=9-10"}, status=416)
+        self.assertEqual(self.request(video, "HEAD"), b"")
+        self.assertEqual(self.response["Content-Length"], "9")
+        self.assertEqual(self.request(video + "?download=1"), b"firstlast")
+        self.assertIn("attachment", self.response["Content-Disposition"])
+        self.request("/api/videos/" + take["id"], "DELETE")
+        self.request(video, status=404)
+
+    def test_streaming_and_export_no_local_paths(self):
+        class Model:
+            def generate(self, *, input, cache, is_final, **kwargs):
+                return [{"text": "末尾" if is_final else "今天晴天"}]
+
+        self.server.funasr.model_factory = lambda **kwargs: Model()
+        self.assertNotIn("runtime", self.request("/api/speech/status"))
+        self.assertTrue(self.request("/api/speech/prepare", "POST")["ready"])
+        script = ["今天晴天", "适合拍摄", "结尾"]
+        started = self.request("/api/speech/start", "POST",
+                               {"lines": script, "alignmentLines": script}, status=201)
+        path = "/api/speech/" + started["id"]
+        pcm = b"\xdc\x05" * 3200
+        for i in range(3):
+            packet = self.request(path + "/audio?seq=" + str(i), "POST", pcm)
+            self.assertEqual(packet["inference_update"], i == 2)
+        self.assertEqual(packet["audio_samples"], 9600)
+        self.assertEqual(packet["transcript"], "今天晴天")
+        self.assertEqual(packet, self.request(path + "/audio?seq=2", "POST", pcm))
+        self.assertEqual(self.request(path + "/seek", "POST", {"lineIndex": 2})["display_line_index"], 2)
+        self.request(path + "/audio?seq=3", "POST", pcm)
+        final = self.request(path + "/stop", "POST")
+        self.assertTrue(final["final"])
+        self.assertFalse(final["switched"])
+        self.assertEqual(final, self.request(path + "/stop", "POST"))
+        latest = self.request("/api/diagnostics/latest")
+        self.assertTrue(latest["latest_speech_info"]["current_process"])
+        self.assertEqual(latest["latest_speech"]["audio_samples"], 12800)
+        self.assertNotIn("runtime", latest["latest_speech"])
+        self.assertNotIn(str(self.server.store.root), json.dumps([final, latest]))
+
+
+if __name__ == "__main__":
+    unittest.main()
