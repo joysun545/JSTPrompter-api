@@ -160,10 +160,11 @@ export class SpeechFollower {
       if (generation!==this.generation) return;
       if (context.sampleRate!==16000) throw new Error("浏览器无法创建16kHz语音通道，请使用Edge或Chrome。");
       const compact=globalThis.document?.body?.classList?.contains?.("phone")===true;
+      session.spanLimit=compact ? 64 : 16;
       const started=await this.transport.request("start","/api/speech/start", {
         headers: {"Content-Type":"application/json"},signal:session.abort.signal,
         body: JSON.stringify({lines,startIndex,...(Array.isArray(alignmentLines)?{alignmentLines}:{}),capture:{
-          numericPaintVersion:1, followRevision:12,
+          numericPaintVersion:1, followRevision:compact ? 13 : 12,
           compactRows:compact,
           contextSampleRate:context.sampleRate,trackLabel:track.label || "",
           trackSettings:Object.fromEntries(Object.entries(track.getSettings?.() || {}).filter(
@@ -298,7 +299,7 @@ export class SpeechFollower {
     // stay unpainted for the rest of the same reading pass.
     const old=previous?.value.epoch===value.epoch ? previous.value.unconfirmed_spans || [] : [];
     const spans=value.unconfirmed_spans===undefined ? [] : value.unconfirmed_spans;
-    if(!Array.isArray(spans) || spans.length<old.length || spans.length>16)return null;
+    if(!Array.isArray(spans) || spans.length<old.length || spans.length>(session.spanLimit ?? 16))return null;
     if(spans.length) {
       const limit=session.lines.slice(0,line).reduce((a,b)=>a+Array.from(b).length,0)+value.raw_char_count;
       let last=0;

@@ -191,3 +191,17 @@ for(const test of [startAdvertisesSupport,ordinaryTextContinuesThroughReflowAndS
   assert.equal(read(),source.slice(0,2).join(''));
   p.dispose();
 }
+
+// Longer phone manuscripts must preserve both the older and newer exclusions.
+{
+  const f=new SpeechFollower();
+  for(const spanLimit of [16,64]){
+    const lines=['长'.repeat(130)];
+    const session={id:'session',lines,lineCount:1,spanLimit};
+    const spans=Array.from({length:spanLimit},(_,i)=>[2*i,2*i+1]);
+    const p={...point(0,130,130),raw_line_length:130,unconfirmed_spans:spans};
+    assert.deepEqual(f.validReadingProgress(session,p).unconfirmed_spans,spans);
+    assert.equal(f.validReadingProgress(session,{...p,unconfirmed_spans:[...spans,[128,129]]}),null);
+    assert.equal(f.validReadingProgress(session,{...p,unconfirmed_spans:spans.slice(1)}),null);
+  }
+}

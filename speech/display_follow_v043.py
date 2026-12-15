@@ -129,6 +129,11 @@ class DisplayFollowRecoveryBridge(FollowRecoveryBridge):
             self._observer.first_row, self._observer.last_row = current, current+2
         else:
             self._observer.last_row = max(self._observer.first_row, min(high_row, self._observer.first_row+2))
+        # Only the compact M1.3 controller can extend an already witnessed
+        # local phrase to the next visual fragment of that same sentence.
+        limit = getattr(self, '_split_end', None)
+        if limit and self._observer.last_row == display+2:
+            self._observer.last_row += 1
         local = self._observer.add_event(text, mode=mode, event_id=identity)
         self._candidate = {"row": local.candidate_line_index, "start": local.candidate_start,
                            "end": local.candidate_end, "cursor": local.cursor,
@@ -180,6 +185,16 @@ class DisplayFollowRecoveryBridge(FollowRecoveryBridge):
         if self._observer is not None and self._missing_atomic_number(
                 self._observer, allow_cached=self._epoch_rebased):
             return False
+        limit = getattr(self, '_split_end', None)
+        display = self.controller.display_line
+        if limit and local.candidate_line_index == display+3:
+            if (local.candidate_end != limit or local.candidate_start != self.matcher.starts[display+2]
+                    or local.controller_confidence != 1 or local.controller_evidence_chars < 8):
+                return False
+            # The projected row is the *end* of the match. Retain the
+            # original start-row bound and all original qualification tests.
+            local = copy.copy(local)
+            local.candidate_line_index = display+2
         return super()._qualifies(local)
 
     def _rebase(self, now):
@@ -224,7 +239,15 @@ class DisplayFollowRecoveryBridge(FollowRecoveryBridge):
             gated.controller_confidence = 0.0
             gated.controller_evidence_chars = gated.controller_bridge_chars = 0
         prior_display = self.controller.display_line
-        cue = super().update(gated, now, rms, inference_event, endpoint)
+        phone = getattr(self, 'phone_precision', None)
+        if (phone and is_new and not endpoint and not revised and not self.last_atomic_gate
+                and self._following_local and not self._epoch_rebased and self._observer
+                and not getattr(matched, 'numeric_conflicts', ())):
+            self._split_end = phone.split_prefix(self, event, now)
+        try:
+            cue = super().update(gated, now, rms, inference_event, endpoint)
+        finally:
+            self._split_end = None
         self.last_atomic_display_span = None
         if (endpoint or not cue.fresh_match or not cue.trusted_match or not cue.speech_active
                 or cue.resume_guard or not cue.switched or matched is None

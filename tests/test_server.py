@@ -93,15 +93,16 @@ class ServerTests(unittest.TestCase):
                      "/%2e%2e%2fprivate.js", "/data/studio.sqlite3", "/api/overlay"):
             self.request(path, status=404)
 
-    def test_m12_entry_and_assets(self):
+    def test_m13_entry_and_assets(self):
         page = self.request("/").decode()
-        self.assertIn('data-ui-revision="M1.2"', page)
+        self.assertIn('data-ui-revision="M1.3"', page)
         self.assertIn('viewport-fit=cover', page)
         self.assertIn('href="/mobile.css"', page)
         for name in ("exportDiagnostics", "record", "preview", "prompt", "play",
                      "changeScript", "openCues", "openSettings", "fullBtn"):
             self.assertEqual(page.count('id="' + name + '"'), 1)
-        for path, mime in (("/mobile.js", "text/javascript"), ("/phone-rows.js", "text/javascript"), ("/mobile.css", "text/css")):
+        for path, mime in (("/mobile.js", "text/javascript"), ("/phone-rows.js", "text/javascript"),
+                           ("/phone-phrases.js", "text/javascript"), ("/mobile.css", "text/css")):
             self.assertTrue(self.request(path))
             self.assertEqual(self.response.get_content_type(), mime)
             self.assertEqual(self.response["Cache-Control"], "no-store")

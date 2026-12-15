@@ -1,7 +1,10 @@
+import {layoutPhoneRows} from './phone-phrases.js';
+
 // A display-only cursor. The accepted guide, ASR seek revision, audio queues
 // and per-character color evidence remain owned by the original prompter.
 export class PhoneRows {
   constructor(viewport) {
+    this.layoutRows = layoutPhoneRows;
     this.viewport = viewport;
     this.timer = null;
     this.metrics = null;

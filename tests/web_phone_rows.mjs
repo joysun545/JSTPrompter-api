@@ -152,6 +152,36 @@ assert.equal(snapshot(),undefined);
 assert.equal(p.reel.style.top,undefined);
 assert.ok(p.marker.style.top.includes('40%'));
 screen.matches=true;p.refreshLayout();inspect(0);
+// Phone and desktop can use the same available width. Reuse the pinned
+// layout throughout recording. Remap the reading cursor only on release.
+width=319;
+p.setOptions({mode:'speech'});
+const Native = Intl.Segmenter;
+Intl.Segmenter=class extends Native {
+  segment(text) {
+    if (this.resolvedOptions().granularity!=='word') return super.segment(text);
+    return Array.from(text,(segment,index)=>({segment,index,isWordLike:/\p{L}/u.test(segment)}));
+  }
+};
+try {
+  p.setScript('仔细对齐字幕与口播节奏。');
+  const compactLines=p.lines;
+  assert.deepEqual(compactLines,['仔细对齐字幕','与口播节奏。']);
+  const lock=p.acquireLayout('recording'), beforeRevision=p.seekRevision;
+  screen.matches=false;p.refreshLayout();
+  assert.equal(p.lines,compactLines);
+  assert.equal(p.snapshot().layout.pending,true);
+  p.readingProgress={line_index:1,raw_char_count:3,raw_line_length:6,cursor:9};
+  p.releaseLayout(lock);
+  assert.deepEqual(p.lines,['仔细对齐字幕与口','播节奏。']);
+  assert.equal(p.rawStarts[p.readingProgress.line_index]+p.readingProgress.raw_char_count,9);
+  screen.matches=true;p.refreshLayout();
+  assert.deepEqual(p.lines,compactLines);
+  assert.equal(p.rawStarts[p.readingProgress.line_index]+p.readingProgress.raw_char_count,9);
+  assert.equal(p.seekRevision,beforeRevision);
+  inspect(0);
+} finally {Intl.Segmenter=Native}
+console.log('PASS measured compact switch at same width, recording lock and raw cursor preservation');
 p.setScript('');
 assert.equal(p.reel.children.length,0);assert.ok(p.marker.hidden);
 p.dispose();assert.equal(tasks.size,0);

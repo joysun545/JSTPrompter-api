@@ -14,6 +14,8 @@ MIN_ANCHOR = 6
 
 
 class MobileFollow:
+    gap_limit = 16
+
     def __init__(self, layout, start_index):
         self.layout = layout
         self.script = layout.script
@@ -159,7 +161,7 @@ class MobileFollow:
             if context:
                 name_end, end, exact = context
                 if not exact:
-                    if len(self.gaps) >= 16:
+                    if len(self.gaps) >= self.gap_limit:
                         return False
                     self.gaps.append([self.raw(at), self.raw(name_end)])
                 self.mode, self.cursor = 'forward', end
@@ -200,7 +202,7 @@ class MobileFollow:
                     and end == packet['recognition_pos']
                     and HAN.fullmatch(self.script[self.cursor:end])):
                 if pos > self.cursor:
-                    if len(self.gaps) >= 16:
+                    if len(self.gaps) >= self.gap_limit:
                         return
                     self.gaps.append([self.raw(self.cursor), self.raw(pos)])
                 self.mode, self.cursor = 'forward', end

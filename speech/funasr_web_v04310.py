@@ -35,6 +35,7 @@ from speech.numeric_paint import NumericPaint
 from speech.term_paint import TermPaint
 from speech.continuation_paint import ContinuationPaint
 from speech.mobile_follow import MobileFollow
+from speech.mobile_precision import MobilePrecision
 from speech_lab.alignment.text_alignment_engine_v21 import normalize
 from speech.cue_controller_v0423 import ShortEvidenceCueControllerV0423
 
@@ -201,8 +202,12 @@ class Session:
                 progress_epoch_prefix=f"{self.id}:{self.seek_count}")
         self.mobile_follow = None
         if (modern and self.presentation_active and self.alignment_lines is not None
-                and self.capture.get("followRevision") == 12 and self.capture.get("compactRows") is True):
-            self.mobile_follow = MobileFollow(self.matcher.layout, index)
+                and self.capture.get("followRevision") in (12, 13) and self.capture.get("compactRows") is True):
+            cls = MobilePrecision if self.capture["followRevision"] == 13 else MobileFollow
+            self.mobile_follow = cls(self.matcher.layout, index)
+            if cls is MobilePrecision:
+                self.mobile_follow.generation = self.cache_generation
+                self.follow_bridge.phone_precision = self.mobile_follow
         self.display_line_index = index
         self.preparing_line_index = None
         self.cue_state = "FOLLOW_CURRENT"
@@ -705,8 +710,9 @@ class FunASRWebService:
                                     controller_evidence_suppressed=endpoint)
             if events and "presentation" in payload:
                 events[-1]["presentation"] = deepcopy(payload["presentation"])
-                if "m12" in payload["follow_recovery"]:
-                    events[-1]["mobile_follow"] = {**payload["follow_recovery"]["m12"],
+                mobile = payload["follow_recovery"].get("m13") or payload["follow_recovery"].get("m12")
+                if mobile:
+                    events[-1]["mobile_follow"] = {**mobile,
                         "progress": deepcopy(payload["reading_progress"])}
             session.seq += 1
             session.last_digest, session.last_result = digest, payload

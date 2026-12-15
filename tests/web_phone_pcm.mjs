@@ -93,6 +93,7 @@ for(const compact of [false,true]){
     if(url.endsWith('/start')){
       const {capture}=JSON.parse(opts.body);
       assert.equal(capture.compactRows,compact);
+      assert.equal(capture.followRevision,compact?13:12);
       assert.equal(capture.trackSettings.sampleRate,48000);
       assert.equal(capture.contextSampleRate,16000);
       return Response.json({id:'private-id'});
@@ -104,6 +105,7 @@ for(const compact of [false,true]){
   await f.start({getAudioTracks:()=>[{readyState:'live',getSettings:()=>({sampleRate:48000}),
     addEventListener(){},removeEventListener(){},stop(){assert.fail('shared track stopped')}}]},['甲乙']);
   const session=f.session;
+  assert.equal(session.spanLimit,compact?64:16);
   session.context.currentTime=.2;
   session.node.port.onmessage({data:new ArrayBuffer(6400)});
   await f.stop();

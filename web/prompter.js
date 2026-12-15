@@ -298,7 +298,8 @@ export class Prompter {
     const geometry = this.measureGeometry();
     if (!geometry) return;
     const {width, size, profile} = geometry;
-    const key = [width, profile.key, this.documentRevision].join('|');
+    const compactRows = this.rowView?.enabled === true;
+    const key = [width, profile.key, this.documentRevision, compactRows].join('|');
     const locked = this.layoutLocks.size > 0;
     if (!locked && key !== this.layoutKey) {
       const oldStarts = this.rawStarts, oldLines = this.lines;
@@ -309,7 +310,8 @@ export class Prompter {
       this.guideRawAnchor = anchor;
       const reading = this.readingProgress;
       const readRaw = reading ? (oldStarts[reading.line_index] || 0) + reading.raw_char_count : null;
-      const result = layoutDisplayRows(this.alignmentLines, {maxChars:DISPLAY_ROW_LETTERS,
+      const layout = compactRows && this.rowView.layoutRows ? this.rowView.layoutRows : layoutDisplayRows;
+      const result = layout(this.alignmentLines, {maxChars:DISPLAY_ROW_LETTERS,
         maxWidth:width, measureText:value => this.measuredText(value, size, profile), hardBreakOffsets:this.paragraphEnds});
       const changed = result.lines.length !== oldLines.length || result.lines.some((line,i) => line !== oldLines[i]);
       if (changed) {
