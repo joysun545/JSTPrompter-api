@@ -120,7 +120,22 @@ P4 的直接回退基线为 P3 `8db4224a2efb958bf897d500786de8e25848743f`。
 - 新页面在启动请求中提供 `capture.numericPaintVersion=1` 和 `alignmentLines`。旧客户端继续沿用原逻辑。`/api/speech/status` 中的 `numericPaintEnabled` 表示服务端开关。导出文件中 `server.latest_speech.follow_recovery.numeric_paint` 的 `applied_count` 是应用修正的窗口数，`unconfirmed_count` 是当前存疑数字的组数，`failure` 记录异常类型。每帧的 `reading_progress.unconfirmed_numbers` 使用从零开始的行号和行内字符范围，按 Unicode 码点计数，包含起点、不含终点。
 - 单独关闭 P6 时，在 `/etc/jstp/options.env` 中设置 `JOYSUN_NUMERIC_PAINT=0`，保留其他设置。保存录像后在空闲时执行 `systemctl restart jstp` 并强制刷新。删除该项并重启可恢复默认行为。关闭父级展示功能也会关闭 P6。P5 基线为 `1d753d8918616ff1c6dbebb56647897af10c12fb`。
 
-## P8 真机候选版
+## P9 跟读细节精修 · 真机候选版
+
+P9 基于 P8。保留 P5 作为已验收的回退基线，保持 P7 分行、原始语音识别结果、匹配器位置和录像流程不变。API 仍为 0.4.3.10。四项改动分别提供开关，使用原工作台协议时默认开启。
+
+| 功能 | 触发条件与边界 | 单独关闭 | 状态字段 |
+| --- | --- | --- | --- |
+| 逐字变色 | 模糊匹配一次推进多个字，尾部只有一个未获支持的汉字时，先显示到本次实读位置。收到后文再追上，不在空包内补绿 | `JOYSUN_PARTIAL_TAIL=0` | `partialTailEnabled` |
+| 术语衔接 | 上一行以已知的“一物一码”类术语结束，下一行的英文缩写分包但已完整确认，并有后续原文证据时，可提前切换一行。缩写不完整、含型号或有歧义时保持原规则 | `JOYSUN_TERM_CUE=0` | `termCueEnabled` |
+| 停顿恢复 | 停顿后双字短行一次识别完整，下一行有连续两个发声窗口支持唯一的原文前缀，至少四字且达到半行时，允许恢复跟读。原有双字分包路径保持原门槛 | `JOYSUN_WHOLE_RESUME=0` | `wholeResumeEnabled` |
+| 跨句补色 | 已翻入下一行，原句和新句都有明确证据时，处理特定条件句尾“时”漏识别、日历短语开头重复音。仅调整颜色，保留原有数字保护 | `JOYSUN_CONTINUATION=0` | `continuationEnabled` |
+
+在 `/etc/jstp/options.env` 中保留原有设置，按需修改开关并在空闲时执行 `systemctl restart jstp`。在 `/api/speech/status` 核查上表字段。全部关闭可恢复 P8 的跟读行为。逐字变色依赖原有末字保护，术语衔接和停顿恢复依赖原跟读节奏及 P8 恢复开关。跟读日志中的 `tail_paint.partial_count`、`cue_policy.term_cue_count`、`cue_policy.whole_resume_count` 和 `continuation_paint.applied_count` 分别记录触发次数。
+
+语音识别与原稿可能不同，补色只表示当前跟读进度。没有足够原文支持时仍可能暂缓显示。不使用计时器猜读后文。
+
+## P8 跟读与术语保护
 
 P5 仍为已验收的回退基线。P8 从 P7 升级，沿用原有接口版本。分行逻辑和前端文件保持 P7 原样，新增自动测试保护两份稿件中已通过的 8 处断行。屏幕宽度和字号仍会影响最终行数。
 

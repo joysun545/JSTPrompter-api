@@ -127,6 +127,8 @@ def _prove(view, anchor, deltas, guide, *, extended=False):
 
 
 class TermPaint:
+    diagnostic_key = 'term_paint'
+
     def __init__(self, enabled, *, extended=True):
         self.extended = extended
         self.enabled = enabled
@@ -226,6 +228,6 @@ class TermPaint:
             for event in packet['asr_events']:
                 if 'follow_input' in event:
                     event['follow_input']['reading_progress'] = dict(paint)
-        packet['follow_recovery']['term_paint'] = dict(
+        packet['follow_recovery'][self.diagnostic_key] = dict(
             enabled=True, extended=self.extended, applied_count=self.count,
             last_application=self.last, failure=self.failure)

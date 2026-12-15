@@ -397,7 +397,8 @@ def make_display_core(alignment_lines, display_lines, start_index=0,
                       ledger_factory=None, post_recovery_active=True,
                       presentation_active=True, terminal_paint_active=True,
                       resume_handoff_active=True, complete_row_active=True,
-                      rhythm_active=False, paired_resume_active=False):
+                      rhythm_active=False, paired_resume_active=False,
+                      term_cue_active=False, whole_resume_active=False):
     layout = DisplayLayout(alignment_lines, display_lines)
     matcher = DisplayMatcherView(alignment_lines, display_lines, layout=layout,
                                  post_recovery_active=post_recovery_active,
@@ -417,6 +418,8 @@ def make_display_core(alignment_lines, display_lines, start_index=0,
         complete_row_active=complete_row_active)
     if rhythm_active:
         if paired_resume_active:
+            controller.term_cue_active = bool(term_cue_active)
+            controller.whole_resume_active = bool(whole_resume_active)
             controller.bind_resume(bridge)
         bridge.row_evidence_tracker = RecoveryEvidence(display_lines)
         bridge.row_evidence_tracker.lines = list(matcher.norm_lines)

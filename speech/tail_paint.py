@@ -1,4 +1,4 @@
-"""P5: delay a single new paint glyph supported only by a target deletion.
+"""Delay a trailing glyph supported only by a target deletion.
 
 This layer consumes copies *after* the guide, terminal and lexical decisions.
 It never writes to a matcher, controller, recovery proof or reading tracker.
@@ -76,10 +76,11 @@ class _Pending:
         return False
 
 
-def _gap(packet, view, matched, previous, voice_rms):
+def _gap(packet, view, matched, previous, voice_rms, *, partial=False):
     base, frame = packet['reading_progress'], packet['presentation']
     recovery, end = packet['follow_recovery'], base['cursor']
-    if (previous is None or end != previous['cursor']+1 or base['epoch'] != previous['epoch']
+    if (previous is None or not 1 <= end-previous['cursor'] <= (6 if partial else 1)
+            or base['epoch'] != previous['epoch']
             or not base['fresh'] or not base['advanced'] or base['source'] != 'committed'
             or packet['final'] or packet['endpoint'] or not packet['reading_advanced']
             or packet['matcher_reason'] != 'row_fuzzy_recovery_v042'
@@ -125,6 +126,21 @@ def _gap(packet, view, matched, previous, voice_rms):
     protected = ProtectionMap(mapping.raw)
     if protected.positions.intersection(range(start-1-left, end-left)):
         return None
+    if end > previous['cursor']+1:
+        # A fuzzy advance can contain a real match followed by an unspoken
+        # target character. Keep everything through the last exact match.
+        # The one-character adjustment must be one raw Han glyph on this
+        # very row, outside quantities, identifiers and the final boundary.
+        first, line = previous['cursor'], previous['line_index']
+        begin = previous['raw_char_count']
+        finish = begin + end-first
+        if (not first < start == end-1 < layout.ends[line] or first < left
+                or layout.canonical_at_raw(layout.raw_starts[line]+begin) != first
+                or matched.candidate_rejection or matched.candidate_start > first
+                or not _ordinary(m.script[first:end])
+                or layout.display_lines[line][begin:finish] != m.script[first:end]
+                or protected.positions.intersection(range(first-left, end-left))):
+            return None
     # Use the shortest unique literal suffix with at least four characters
     # for an independent correction, never a lone letter from another segment.
     anchor = ''
@@ -155,7 +171,9 @@ def _gap(packet, view, matched, previous, voice_rms):
 
 
 class TailPaint:
-    def __init__(self, enabled=True):
+    def __init__(self, enabled=True, *, partial=False):
+        self.partial = partial
+        self.partial_count = 0
         self.enabled = enabled
         self.previous = self.pending = self.failure = self.last = None
         self.deferred = self.confirmed = self.caught_up = 0
@@ -165,23 +183,30 @@ class TailPaint:
         if base['reset'] or (self.previous and base['epoch'] != self.previous['epoch']):
             self.pending = None
             return base
-        if self.pending:
-            if base['cursor'] != self.pending.cursor:
-                # Normal progress beyond the missing glyph always wins.
-                self.caught_up += 1
-                self.pending = None
+        if self.pending and base['cursor'] != self.pending.cursor:
+            # Release the previous hold. A new fuzzy advance can itself
+            # contain a trailing deletion when a word arrives in pieces.
+            self.caught_up += 1
+            self.pending = None
+            if not self.partial:
                 return base
+        if self.pending:
             if not packet['final'] and self.pending.confirm(packet, voice_rms):
                 self.confirmed += 1
                 self.pending = None
                 return dict(base, source='committed', advanced=True, fresh=True)
         else:
-            self.pending = _gap(packet, view, matched, self.previous, voice_rms)
+            self.pending = _gap(packet, view, matched, self.previous, voice_rms, partial=self.partial)
             if not self.pending:
                 return base
             self.deferred += 1
             self.last = dict(seq=packet['seq'], cursor=self.pending.cursor,
                              missing_count=len(self.pending.missing))
+            if self.pending.cursor > self.previous['cursor']+1:
+                self.partial_count += 1
+                count = self.previous['raw_char_count'] + base['cursor']-1-self.previous['cursor']
+                return dict(self.previous, cursor=base['cursor']-1, raw_char_count=count,
+                            source='committed', advanced=True, fresh=True, reset=False)
         # Preserve the exact prior raw display coordinates across punctuation
         # and row boundaries. In particular, never roll back a confirmed glyph.
         return dict(self.previous, source='hold', advanced=False, fresh=False, reset=False)
@@ -213,5 +238,6 @@ class TailPaint:
             self.previous = dict(paint)
         packet['follow_recovery']['tail_paint'] = dict(
             enabled=self.enabled, failure=self.failure, deferred_count=self.deferred,
+            partial_count=self.partial_count,
             confirmed_count=self.confirmed, caught_up_count=self.caught_up,
             pending=self.pending is not None, last_application=self.last)
