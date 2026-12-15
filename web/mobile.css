@@ -106,8 +106,9 @@ body.phone {
 .phone #speechLine:empty { display: none; }
 .phone #stage:is(:fullscreen, .page-full) #speechLine { display: none; }
 .phone #drag, .phone #resize { touch-action: none; -webkit-user-select: none; user-select: none; }
-.phone #drag { width: 70%; height: 32px; left: 15%; }
-.phone #drag span { width: 36px; left: calc(50% - 18px); top: 6px; }
+/* Keep the touch target inside the box, with only its handle on the border. */
+.phone #drag { width: 70%; height: 34px; left: 15%; top: -2px; padding: 0; }
+.phone #drag span { width: 36px; left: calc(50% - 18px); top: 0; height: 2px; }
 .phone #resize { width: 36px; height: 36px; clip-path: none; background: none; }
 .phone #resize::after {
   content: ''; display: block; position: absolute; bottom: 2px; right: 2px;
@@ -243,6 +244,8 @@ body.phone {
    No hardcoded wrapping or invisible second row over the script. */
 .phone #stage:is(:fullscreen, .page-full) {
   --bar: 64px;
+  --controls-height: calc(var(--bar) + var(--bottom));
+  --readout: 28px;
   height: 100dvh !important;
 }
 /* Show the same crop as the saved take, even if screen and output have
@@ -251,14 +254,20 @@ body.phone {
   inset: 50% auto auto 50% !important; transform: translate(-50%, -50%);
   width: var(--shot-width, 100%) !important; height: var(--shot-height, 100%) !important;
 }
-.phone #stage:is(:fullscreen, .page-full) .monitorTag {
-  top: calc(var(--top) + 10px); left: calc(var(--left) + 10px);
-}
-.phone #stage:is(:fullscreen, .page-full) .tc {
-  top: calc(var(--top) + 10px); right: calc(var(--right) + 10px);
-}
+/* The script starts at the top safe edge. The three readouts share a
+   separate strip immediately above the controls in both fullscreen modes. */
 .phone #stage:is(:fullscreen, .page-full) .js-prompt-window {
-  inset: calc(var(--top) + 40px) var(--right) calc(var(--bottom) + var(--bar)) var(--left);
+  inset: var(--top) var(--right) calc(var(--controls-height) + var(--readout)) var(--left);
+}
+.phone #stage:is(:fullscreen, .page-full) :is(.monitorTag, .tc) {
+  top: auto; bottom: var(--controls-height); height: var(--readout);
+  padding: 0; border: 0; background: transparent; line-height: var(--readout);
+  white-space: nowrap; max-width: 72px; overflow: hidden;
+}
+.phone #stage:is(:fullscreen, .page-full) .monitorTag { left: calc(var(--left) + 10px); }
+.phone #stage:is(:fullscreen, .page-full) .tc { right: calc(var(--right) + 10px); }
+.phone #stage:is(:fullscreen, .page-full) .toast {
+  bottom: calc(var(--controls-height) + var(--readout) + 8px);
 }
 .phone #stage:is(:fullscreen, .page-full) .js-prompt-reel {
   padding-inline: clamp(14px, 5%, 42px);
@@ -268,15 +277,17 @@ body.phone {
 }
 .phone #stage:is(:fullscreen, .page-full) .js-prompt-fullbar {
   gap: 5px; padding: 8px calc(7px + var(--right)) calc(8px + var(--bottom)) calc(7px + var(--left));
-  height: calc(var(--bar) + var(--bottom)); min-height: 0;
+  height: var(--controls-height); min-height: 0;
   display: grid; grid-template-columns: 1fr 1fr 1fr 1.38fr 1.38fr;
   background: #101512ee;
 }
 .phone .js-prompt-fulltitle { display: none; }
-.phone .js-prompt-fullpos {
-  position: fixed; top: calc(12px + var(--top)); left: 50%;
-  transform: translateX(-50%); font: 13px/22px var(--mono);
-  color: #eef6e6; text-shadow: 0 1px 3px #000; white-space: nowrap;
+.phone #stage:is(:fullscreen, .page-full) .js-prompt-fullpos {
+  position: absolute; bottom: 100%; left: 0; right: 0; height: var(--readout); margin: 0;
+  padding: 0 calc(var(--right) + 85px) 0 calc(var(--left) + 85px);
+  background: #101512ee; color: #eef6e6; text-align: center;
+  font: 12px/var(--readout) var(--mono); pointer-events: none;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .phone .js-prompt-button {
   min-width: 0; height: 46px; font-size: 13px; letter-spacing: 0; font-weight: 550;
@@ -380,4 +391,15 @@ body.phone {
 }
 @media (orientation: landscape) and (max-width: 609px) {
   .phone .brandmark { display: none; }
+}
+
+/* Fixed row pitch for the measured text only. Do not affect the width probe. */
+.phone .js-prompt-reel .js-prompt-line {
+  height: var(--row-step);
+  line-height: var(--row-step);
+  padding-block: 0;
+}
+.phone .js-prompt-window { overflow: clip; }
+@media (prefers-reduced-motion: reduce) {
+  .phone .js-prompt-mover { transition-duration: 0ms !important; }
 }

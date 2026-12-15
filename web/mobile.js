@@ -89,6 +89,16 @@ export function mountWorkspace(compact, refresh) {
       stage: dimensions(stage), promptBox: dimensions($('promptBox')), fullscreen,
     };
     if (!compact.matches || !stage.clientWidth) return sample;
+    // Keep fullscreen geometry available after returning to the workbench.
+    // Record distances only. No manuscript text or camera frames are sampled.
+    const view = find('.js-prompt-window'), marker = find('.js-prompt-marker');
+    if (view && marker) {
+      const bounds = view.getBoundingClientRect();
+      const edge = (fullscreen === 'off' ? $('promptBox') : stage).getBoundingClientRect().top;
+      sample.promptTopInset = Math.round(bounds.top - edge);
+      sample.promptHeight = Math.round(bounds.height);
+      sample.guideY = marker.hidden ? null : Math.round(marker.getBoundingClientRect().top - bounds.top);
+    }
     const controls = fullscreen === 'off'
       ? ['exportDiagnostics', 'changeScript', 'fullBtn', 'openSettings', 'play', 'record'].map($)
       : Array.from(stage.querySelectorAll('.js-prompt-button'));
@@ -104,19 +114,21 @@ export function mountWorkspace(compact, refresh) {
     return sample;
   }
   let prior = '';
-  const observe = new ResizeObserver(() => {
+  function captureLayout() {
     if (!stage.clientWidth || !stage.clientHeight) return;
     const sample = geometry(), key = JSON.stringify(sample);
     if (key === prior) return;
     prior = key;
     history.push({time: Date.now(), ...sample});
     if (history.length > 24) history.shift();
-  });
+  }
+  // Collect only after the prompter has applied its resized row height.
+  const observe = new ResizeObserver(() => requestAnimationFrame(captureLayout));
   observe.observe(stage);
   observe.observe($('promptBox'));
 
   return {
     placeNotice,
-    diagnostics: () => ({revision: 'M1', ...geometry(), history: history.slice()}),
+    diagnostics: () => ({revision: 'M1.1', ...geometry(), history: history.slice()}),
   };
 }

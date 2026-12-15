@@ -1,3 +1,4 @@
+import { PhoneRows } from './phone-rows.js';
 import { mountWorkspace, compactQuery } from './mobile.js';
 import { StudioMedia } from './media.js';
 import { SpeechFollower } from './speech-presentation-v04310.js';
@@ -147,7 +148,12 @@ function syncPrompt(state) {
       item.classList.add('active');
       const box = $('cueList');
       const delta = item.getBoundingClientRect().top - box.getBoundingClientRect().top;
-      if (delta < 0 || delta > box.clientHeight - item.offsetHeight) box.scrollTop += delta - 8;
+      if (compactScreen.matches) {
+        // Scroll only by the clipped edge, never by a whole page of cues.
+        if (box.clientHeight && delta < 0) box.scrollTop += delta;
+        else if (box.clientHeight && delta + item.offsetHeight > box.clientHeight)
+          box.scrollTop += delta + item.offsetHeight - box.clientHeight;
+      } else if (delta < 0 || delta > box.clientHeight - item.offsetHeight) box.scrollTop += delta - 8;
     }
     follower?.seek(index,{force:explicitSeek});
     lastIndex = index;
@@ -349,6 +355,7 @@ prompt = new Prompter($('prompt'), {
   onToggle: run(togglePlay),
   onRecord: run(recordToggle),
   fullscreenTarget: $('stage'),
+  rowView: new PhoneRows(compactScreen),
 });
 new ResizeObserver(fitFrame).observe($('stage'));
 let speechPreparation=null;
@@ -777,7 +784,10 @@ function loadBox() {
     ? { x: 3, y: 16, w: 94, h: 59 } : { x: 12, y: 19, w: 76, h: 46 }));
 }
 let rect = loadBox();
-compactScreen.addEventListener('change', () => {rect = loadBox();});
+compactScreen.addEventListener('change', () => {
+  rect = loadBox();
+  prompt.refreshLayout();
+});
 function drag(handle, resize) {
   let initial = null;
   handle.addEventListener('pointerdown', (e) => {

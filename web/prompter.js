@@ -84,8 +84,9 @@ function make(tag, className, label) {
 }
 
 export class Prompter {
-  constructor(host, {onChange = () => {}, onMessage = () => {}, onToggle = null, onRecord = null, fullscreenTarget = null} = {}) {
+  constructor(host, {onChange = () => {}, onMessage = () => {}, onToggle = null, onRecord = null, fullscreenTarget = null, rowView = null} = {}) {
     this.host = host;
+    this.rowView = rowView;
     this.fullscreenTarget = fullscreenTarget || host;
     this.onRecord = onRecord || (() => {});
     this.onChange = onChange;
@@ -193,7 +194,8 @@ export class Prompter {
       options:{...this.options}, playing:this.playing,
       fullscreen:this.isFullscreen(), finished:this.finished,
       seekRevision:this.seekRevision, displayMaxChars:DISPLAY_ROW_LETTERS,
-      layout:{...this.layoutMeta, guideRawAnchor:this.guideRawAnchor, frozen:this.layoutLocks.size > 0, pending:this.layoutPending,
+      layout:{...this.layoutMeta, ...(this.rowView?.metrics ? {rowViewport:{...this.rowView.metrics}} : {}),
+        guideRawAnchor:this.guideRawAnchor, frozen:this.layoutLocks.size > 0, pending:this.layoutPending,
         lockReasons:Array.from(this.layoutLocks, lease => lease.reason)},
       readingProgress:this.readingProgress ? {...this.readingProgress} : null};
   }
@@ -406,7 +408,7 @@ export class Prompter {
     if (!preserveReading) { this.readingProgress = null; this.seekRevision++; }
     this.cancelClock();
     if (this.playing && this.options.mode === 'auto') this.runClock();
-    this.render(smooth);
+    this.render(smooth, preserveReading);
     this.emit();
   }
 
@@ -518,24 +520,37 @@ export class Prompter {
           return;
         }
         duration = this.duration();
+        // A late phone timer must not consume a whole paragraph on wake-up.
+        if (this.rowView?.enabled) {
+          if (elapsed + 1 >= duration) elapsed = 0;
+          break;
+        }
       }
       this.phase = Math.min(1,elapsed / duration);
       this.started = performance.now() - elapsed;
-      this.render(false);
+      this.render(Boolean(this.rowView?.enabled));
       this.emit();
       this.timer = setTimeout(advance,Math.max(8,duration - elapsed));
     };
     const animate = () => {
       if (!this.playing || this.options.mode !== 'auto') return;
       this.phase = clamp((performance.now() - this.started) / this.duration(),0,1);
-      this.layout(false);
+      if (!this.rowView?.enabled) this.layout(false);
       this.frame = requestAnimationFrame(animate);
     };
     this.timer = setTimeout(advance,Math.max(8,this.duration() * (1 - this.phase)));
     this.frame = requestAnimationFrame(animate);
   }
 
-  render(smooth = false) {
+  makeLine(index) {
+    const line = make('div','js-prompt-line');
+    line.cueIndex = index;
+    for (const character of Array.from(this.lines[index]))
+      line.append(make('span','js-prompt-char',renderedRow(character)));
+    return line;
+  }
+
+  render(smooth = false, follow = false) {
     const opt = this.options;
     this.screen.style.setProperty('--prompt-size',opt.fontSize + 'px');
     this.screen.style.setProperty('--prompt-alpha',String(opt.opacity / 100));
@@ -549,6 +564,11 @@ export class Prompter {
     this.fullPos.textContent = this.lines.length ? `${this.index + 1} / ${this.lines.length}` : '0 / 0';
     this.paintControls();
     this.fullTitle.textContent = this.title;
+    if (this.rowView?.enabled) {
+      this.rowView.render(this, smooth, follow);
+      return;
+    }
+    this.rowView?.detach(this);
     // Rebuild only a small window around the cursor for long scripts.
     const first = Math.max(0,this.index - 3);
     const last = Math.min(this.lines.length - 1,this.index + 5);
@@ -564,12 +584,7 @@ export class Prompter {
       this.first = first;
       this.last = last;
       this.reel.replaceChildren();
-      for (let i = first; i <= last; i++) {
-        const line = make('div','js-prompt-line');
-        line.cueIndex = i;
-        for (const character of Array.from(this.lines[i])) line.append(make('span','js-prompt-char',renderedRow(character)));
-        this.reel.append(line);
-      }
+      for (let i = first; i <= last; i++) this.reel.append(this.makeLine(i));
       smooth = false;
     }
     Array.from(this.reel.children).forEach((el,i) => {
@@ -661,6 +676,7 @@ export class Prompter {
   dispose() {
     if (this.pageFull) this.setPageFull(false);
     this.halt();
+    this.rowView?.detach(this);
     this.layoutLocks.clear();
     this.resize.disconnect();
     document.fonts?.removeEventListener?.('loadingdone',this.handleFonts);
