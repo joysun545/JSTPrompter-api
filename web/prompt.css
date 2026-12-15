@@ -22,34 +22,34 @@
 .js-prompt-empty { position: absolute; inset: 0; display: grid; place-content:center; font-size: 14px; color: #ccc; }
 .js-prompt-screen [hidden], .js-prompt-fullbar { display: none; }
 .js-prompt-host { min-width: 0; min-height: 0; }
-#stage:fullscreen {
+#stage:is(:fullscreen, .page-full) {
   position: fixed !important; inset: 0 !important; z-index: 99999 !important;
   width: 100vw !important; height: 100vh !important; max-height: none !important;
   margin: 0 !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important;
   overflow: hidden !important; background: #000 !important; display: block !important;
 }
-#stage:fullscreen #frame {
+#stage:is(:fullscreen, .page-full) #frame {
   position: absolute !important; inset: 0 !important; width: 100% !important; height: 100% !important;
   max-width: none !important; max-height: none !important; aspect-ratio: auto !important;
   outline: 0 !important; box-shadow: none !important; background: #000 !important;
 }
-#stage:fullscreen #preview, #stage:fullscreen .testcard, #stage:fullscreen .corners {
+#stage:is(:fullscreen, .page-full) #preview, #stage:is(:fullscreen, .page-full) .testcard, #stage:is(:fullscreen, .page-full) .corners {
   width: 100% !important; height: 100% !important; object-fit: cover !important;
 }
-#stage:fullscreen #promptBox {
+#stage:is(:fullscreen, .page-full) #promptBox {
   position: absolute !important; inset: 0 !important; left: 0 !important; top: 0 !important;
   width: 100% !important; height: 100% !important; min-height: 0 !important;
   border: 0 !important; border-radius: 0 !important; z-index: 5 !important;
 }
-#stage:fullscreen #prompt, #stage:fullscreen .js-prompt-host, #stage:fullscreen .js-prompt-screen {
+#stage:is(:fullscreen, .page-full) #prompt, #stage:is(:fullscreen, .page-full) .js-prompt-host, #stage:is(:fullscreen, .page-full) .js-prompt-screen {
   width: 100% !important; height: 100% !important; border-radius: 0 !important;
 }
-#stage:fullscreen #drag, #stage:fullscreen #resize { display: none !important; }
-#stage:fullscreen .js-prompt-window { inset: 0 0 68px; }
-#stage:fullscreen .js-prompt-reel { padding-inline: clamp(30px,8vw,150px); }
-#stage:fullscreen .js-prompt-line { font-size: var(--prompt-effective-size,max(1.6em,var(--prompt-size))); }
-#stage:fullscreen .js-prompt-marker { left: 4vw; }
-#stage:fullscreen .js-prompt-fullbar {
+#stage:is(:fullscreen, .page-full) #drag, #stage:is(:fullscreen, .page-full) #resize { display: none !important; }
+#stage:is(:fullscreen, .page-full) .js-prompt-window { inset: 0 0 68px; }
+#stage:is(:fullscreen, .page-full) .js-prompt-reel { padding-inline: clamp(30px,8vw,150px); }
+#stage:is(:fullscreen, .page-full) .js-prompt-line { font-size: var(--prompt-effective-size,max(1.6em,var(--prompt-size))); }
+#stage:is(:fullscreen, .page-full) .js-prompt-marker { left: 4vw; }
+#stage:is(:fullscreen, .page-full) .js-prompt-fullbar {
   position: absolute; bottom: 0; left: 0; right: 0; min-height: 60px; display: flex;
   align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; padding: 8px 20px;
   background: rgb(12 18 24 / .78); color: #f5f8f0; font-size:14px; box-sizing:border-box;
@@ -61,3 +61,9 @@
 .js-prompt-button.is-recording { border-color:#ef4444; color:#fecaca; }
 .js-prompt-button:disabled { opacity:.45; cursor:not-allowed; }
 .js-prompt-button:hover, .js-prompt-button:focus-visible { border-color: #cef36a; color:#cef36a; }
+
+#stage.page-full { height: 100dvh !important; }
+#stage:is(:fullscreen, .page-full) .monitorTag,
+#stage:is(:fullscreen, .page-full) .tc { z-index: 6; pointer-events: none; }
+#stage:is(:fullscreen, .page-full) #camQuick { display: none; }
+#stage:is(:fullscreen, .page-full) .toast { bottom: calc(80px + env(safe-area-inset-bottom, 0px)); }

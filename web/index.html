@@ -2,15 +2,16 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content" />
     <meta name="theme-color" content="#111414" />
     <title>JoySun Teleprompter V0.4.3.10</title>
     <link rel="stylesheet" href="/studio.css" />
     <link rel="stylesheet" href="/prompt.css" />
     <link rel="stylesheet" href="/workspace.css" />
+    <link rel="stylesheet" href="/mobile.css" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   </head>
-  <body data-ui-revision="layout-r1">
+  <body data-ui-revision="M1">
     <aside class="rail">
       <button class="brand" id="appSwitcher" type="button" aria-haspopup="dialog" aria-controls="apps" title="打开 JoySun 应用导航">
         <span class="brandmark" aria-hidden="true"></span>
@@ -45,9 +46,16 @@
                 <div class="mini-tools">
                   <span id="formatSummary">9:16 · 1080p</span
                   ><button class="iconbtn" id="fullBtn" title="全屏提词" aria-label="全屏提词">
-                    <i data-i="expand"></i>
+                    <i data-i="expand"></i><span class="mobileOnly">全屏</span>
                   </button>
                 </div>
+              </div>
+              <div class="mobileOnly takeHead">
+                <button type="button" id="openCues" aria-haspopup="dialog" aria-controls="cueSheet" aria-label="当前台词与逐行定位">
+                  <i data-i="lines"></i>
+                  <span><strong id="takeName">当前台词</strong><small id="takeStats"></small></span>
+                  <i data-i="chevron"></i>
+                </button>
               </div>
               <div id="stage">
                 <div id="frame">
@@ -79,8 +87,14 @@
                     title="拖动调整大小，或用左右方向键调宽度"
                   ></div>
                 </div>
+                <div id="speechLine" class="mobileOnly" hidden></div>
                 <button class="enablecamera" id="camQuick">
-                  <i data-i="camera"></i>开启摄像头
+                  <i data-i="camera"></i><span>开启摄像头</span>
+                </button>
+              </div>
+              <div class="mobileOnly quickTools">
+                <button type="button" id="openSettings" aria-haspopup="dialog" aria-controls="settingsSheet">
+                  <i data-i="sliders"></i>设置
                 </button>
               </div>
               <div class="transport">
@@ -109,6 +123,7 @@
               <div class="panelhead">
                 <h2><i data-i="lines"></i>当前台词</h2>
                 <button id="editCurrent" class="textbtn"><i data-i="edit"></i>编辑台词</button>
+                <button type="button" class="mobileOnly iconbtn" data-close="cueSheet" aria-label="关闭台词列表"><i data-i="x"></i></button>
               </div>
               <div class="scriptSummary">
                 <div class="episode" id="epLabel">文稿</div>
@@ -127,6 +142,7 @@
           <aside class="panel inspector">
             <div class="panelhead">
               <h2><i data-i="sliders"></i>工作台设置</h2>
+              <button type="button" class="mobileOnly iconbtn" data-close="settingsSheet" aria-label="关闭设置"><i data-i="x"></i></button>
             </div>
             <div class="tabs">
               <button class="selected" data-tab="prompt">提词设置</button
@@ -262,6 +278,8 @@
         <div id="libraryList"></div>
       </section>
     </main>
+    <dialog class="mobileSheet" id="cueSheet" aria-label="当前台词"></dialog>
+    <dialog class="mobileSheet" id="settingsSheet" aria-label="工作台设置"></dialog>
     <dialog id="apps" aria-labelledby="appsTitle">
       <div class="modalhead">
         <h2 id="appsTitle">JoySun 应用导航</h2>

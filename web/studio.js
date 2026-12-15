@@ -1,3 +1,4 @@
+import { mountWorkspace, compactQuery } from './mobile.js';
 import { StudioMedia } from './media.js';
 import { SpeechFollower } from './speech-presentation-v04310.js';
 import { Prompter } from './prompter-presentation.js';
@@ -44,13 +45,18 @@ function rememberRuntimeError(kind,message) {
 window.addEventListener('error',e=>rememberRuntimeError('error',e.message));
 window.addEventListener('unhandledrejection',e=>rememberRuntimeError('promise',e.reason?.message || e.reason));
 let toastTimer;
-function notify(message, error = false) {
+function notify(message, error = false, download = null) {
   if(error)rememberRuntimeError('notice',message);
   clearTimeout(toastTimer);
+  workspace.placeNotice();
   $('toast').textContent = message;
+  if (download) $('toast').append(download);
   $('toast').classList.toggle('error', error);
   $('toast').hidden = false;
-  toastTimer = setTimeout(() => ($('toast').hidden = true), error ? 8500 : 4200);
+  toastTimer = setTimeout(() => {
+    $('toast').hidden = true;
+    $('toast').replaceChildren();
+  }, download ? 15000 : error ? 8500 : 4200);
 }
 function run(fn) {
   return (...args) =>
@@ -104,9 +110,21 @@ let lastMedia = null,
   prompt,
   follower,
   workflow,
-  switchingMic = false;
+  switchingMic = false,
+  countdownLeft = 0;
 paintIcons();
+const compactScreen = window.matchMedia(compactQuery);
+const workspace = mountWorkspace(compactScreen, syncControls);
 
+function syncFullscreenControls() {
+  prompt?.setFullscreenControls({
+    record: phase === 'counting' ? countdownLeft + '秒取消' :
+      phase === 'preparing' ? '取消准备' : $('recordLabel').textContent,
+    recordDisabled: $('record').disabled,
+    play: workflow?.startingPrompt ? '取消' : null,
+    playDisabled: $('play').disabled,
+  });
+}
 function syncPrompt(state) {
   const { index, lines, options: o } = state;
   const explicitSeek = lastSeekRevision >= 0 && Number.isInteger(state.seekRevision) &&
@@ -139,7 +157,11 @@ function syncPrompt(state) {
   $('scriptStats').textContent = current
     ? letters(current.body) + ' 字 · 第 ' + (index + 1) + ' / ' + lines.length + ' 行'
     : '可在「我的台词」中新建或导入 TXT。';
-  $('play').querySelector('span').textContent = workflow?.startingPrompt ? '取消跟读准备' : state.playing ? '暂停提词' : '开始提词';
+  if (compactScreen.matches) {
+    $('takeName').textContent = current?.title || '选择一份口播稿';
+    $('takeStats').textContent = current ? $('scriptStats').textContent : '请先切换台词';
+  }
+  $('play').querySelector('span').textContent = workflow?.startingPrompt ? (compactScreen.matches ? '取消准备' : '取消跟读准备') : state.playing ? '暂停提词' : '开始提词';
   icon($('play').querySelector('i'), state.playing ? 'pause' : 'play');
   for (const id of ['prev', 'next', 'play', 'fullBtn', 'reset', 'editCurrent'])
     $(id).disabled = !current;
@@ -167,8 +189,10 @@ function syncPrompt(state) {
     speech: '跟读时，麦克风音频将发往服务器进行实时识别。',
   }[o.mode];
   $('speechInfo').hidden = o.mode !== 'speech';
+  $('speechLine').hidden = !compactScreen.matches || o.mode !== 'speech' || !state.playing;
   $('loop').disabled = o.mode === 'speech';
   $('loop').title = o.mode === 'speech' ? '语音跟读读到末行后停留，可手动回到第一行。' : '';
+  syncFullscreenControls();
   // Reset/fullscreen controls can pause the same session.
   if (!state.playing && follower?.running && !playPending && !workflow?.startingPrompt && !workflow?.stoppingPrompt) void stopPrompt();
 }
@@ -176,7 +200,7 @@ function options(kind, list, chosen) {
   const label = kind === 'video' ? '摄像头' : '麦克风',
     el = $(kind === 'video' ? 'cameraSelect' : 'micSelect');
   const data = [
-    ['', '系统默认' + label],
+    ['', kind === 'video' && compactScreen.matches ? '默认（优先前置）' : '系统默认' + label],
     ...list.filter((d) => d.deviceId).map((d, i) => [d.deviceId, d.label || label + ' ' + (i + 1)]),
   ];
   if (chosen && !data.some((d) => d[0] === chosen)) data.push([chosen, '上次选择（待授权或连接）']);
@@ -188,6 +212,10 @@ function fitFrame() {
   const [w, h] = lastMedia.ratio.split(':').map(Number),
     stage = $('stage');
   const width = Math.min(stage.clientWidth, (stage.clientHeight * w) / h);
+  if (compactScreen.matches) {
+    $('frame').style.setProperty('--shot-width', width + 'px');
+    $('frame').style.setProperty('--shot-height', (width * h) / w + 'px');
+  }
   Object.assign($('frame').style, {
     width: width + 'px',
     height: (width * h) / w + 'px',
@@ -228,7 +256,7 @@ function updateMedia(s) {
         : s.recording
           ? '停止录制'
           : phase === 'preparing'
-            ? '准备设备与语音…点击取消'
+            ? (compactScreen.matches ? '取消准备' : '准备设备与语音…点击取消')
             : phase === 'cancelling'
               ? '正在取消…'
               : phase === 'starting'
@@ -241,12 +269,19 @@ function updateMedia(s) {
       ? 'var(--lime)'
       : '#89928e';
   $('preview').classList.toggle('active', s.videoOn);
-  $('camQuick').hidden = s.videoOn;
+  $('camQuick').hidden = s.videoOn && !compactScreen.matches;
   $('camToggle').textContent = s.videoOn ? '关闭摄像头' : '开启摄像头';
+  $('camQuick').querySelector('span').textContent = $('camToggle').textContent;
   $('micToggle').textContent = s.audioOn ? '关闭麦克风' : '开启麦克风';
   $('cameraState').querySelector('span').textContent = s.actualVideo?.label || '摄像头未开启';
   $('micState').textContent = s.actualAudio?.label || '麦克风未开启';
   $('micState').title = s.actualAudio?.label || '点击开启麦克风';
+  if (compactScreen.matches) {
+    $('micState').textContent = $('micToggle').textContent;
+    $('camQuick').classList.toggle('enabled', s.videoOn);
+    $('micQuick').classList.toggle('enabled', s.audioOn);
+  }
+  syncFullscreenControls();
   $('actualVideo').textContent = s.actualVideo
     ? '实际输入 ' +
       s.actualVideo.width +
@@ -259,7 +294,7 @@ function updateMedia(s) {
   options('video', s.cameras, s.cameraId);
   options('audio', s.microphones, s.microphoneId);
   for (const k of ['ratio', 'height', 'fps']) $(k).value = s[k];
-  $('formatSummary').textContent = s.ratio + ' · ' + s.height + 'p · ' + s.fps + ' FPS';
+  $('formatSummary').textContent = s.ratio + ' · ' + s.height + 'p' + (compactScreen.matches ? '' : ' · ' + s.fps + ' FPS');
   fitFrame();
   if (old?.audioOn && !s.audioOn && follower?.running && !switchingMic) void stopPrompt();
   if (old?.recording && !s.recording && !s.saving && phase === 'idle') void stopPrompt();
@@ -289,6 +324,7 @@ follower = new SpeechFollower({
   onProgress: (progress) => prompt.followProgress(progress),
   onTranscript: (text) => {
     $('transcript').textContent = text;
+    $('speechLine').textContent = Array.from(text).slice(-18).join('');
   },
   onStatus: (text, {interrupted=false}={}) => {
     $('speechStatus').textContent = text;
@@ -345,14 +381,18 @@ async function prepareSpeech(signal) {
 }
 workflow = new CaptureWorkflow({media,follower,prompt,prepareSpeech,
   onPhase:value=>{phase=value;syncControls();},
-  onCountdown:n=>{$('recordLabel').textContent=n+' 秒 · 点击取消';},
+  onCountdown:n=>{
+    countdownLeft=n;
+    $('recordLabel').textContent=n+(compactScreen.matches ? ' 秒取消' : ' 秒 · 点击取消');
+    syncFullscreenControls();
+  },
   onNotice:(message,error)=>notify(message,error),
   onPromptState:()=>syncControls()
 });
 async function stopPrompt() { return workflow.stopPrompt(); }
 async function startPrompt() {
   if (!current) throw new Error('请先选择台词。');
-  $('transcript').textContent = '';
+  $('transcript').textContent = $('speechLine').textContent = '';
   const pending=workflow.startPrompt();syncControls();
   try {return await pending;} finally {syncControls();}
 }
@@ -416,6 +456,7 @@ function openEditor(s = null) {
   $('editTitle').value = s?.title || '';
   $('editBody').value = s?.body || '';
   countWords();
+  $('cueSheet').close();
   $('editor').showModal();
   $('editTitle').focus();
 }
@@ -692,7 +733,7 @@ bind('countdown', 'change', () => persist('countdown', $('countdown').value));
 document.addEventListener('keydown', (e) => {
   if (
     page !== 'studio' ||
-    document.fullscreenElement === $('stage') ||
+    prompt.isFullscreen() ||
     document.querySelector('dialog[open]') ||
     e.altKey ||
     e.ctrlKey ||
@@ -728,7 +769,15 @@ function setBox(box) {
   $('resize').setAttribute('aria-valuenow', Math.round(w));
   return { x, y, w, h };
 }
-let rect = setBox(prefs.box || { x: 12, y: 19, w: 76, h: 46 });
+function boxPreference() {
+  return compactScreen.matches ? 'phoneBox' : 'box';
+}
+function loadBox() {
+  return setBox(prefs[boxPreference()] || (compactScreen.matches
+    ? { x: 3, y: 16, w: 94, h: 59 } : { x: 12, y: 19, w: 76, h: 46 }));
+}
+let rect = loadBox();
+compactScreen.addEventListener('change', () => {rect = loadBox();});
 function drag(handle, resize) {
   let initial = null;
   handle.addEventListener('pointerdown', (e) => {
@@ -754,7 +803,7 @@ function drag(handle, resize) {
   handle.addEventListener('lostpointercapture', () => {
     if (initial) {
       initial = null;
-      persist('box', rect);
+      persist(boxPreference(), rect);
     }
   });
 }
@@ -764,7 +813,7 @@ $('resize').addEventListener('keydown', (e) => {
   if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
     e.preventDefault();
     rect = setBox({ ...rect, w: rect.w + (e.key === 'ArrowLeft' ? -2 : 2) });
-    persist('box', rect);
+    persist(boxPreference(), rect);
   }
 });
 setInterval(() => {
@@ -777,6 +826,7 @@ function localDiagnostics() {
   const capture=media.snapshot();
   const state=prompt.snapshot();
   return {createdAt:new Date().toISOString(),
+    display:workspace.diagnostics(),
     browser:navigator.userAgent,media:media.getDiagnostics?.() || capture.captureDiagnostics || [],
     capture:{cameraOn:capture.videoOn,audioOn:capture.audioOn,cameraAcquiring:!!capture.cameraAcquiring,
       cameraCount:capture.cameras.length,microphoneCount:capture.microphones.length,
@@ -796,10 +846,18 @@ function downloadDiagnostics(result) {
   const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));
   try {
     link.href=url;link.download='JoySun_V04310_Workbench_'+Date.now()+'.json';
-    document.body.append(link);link.click();
+    document.body.append(link);
+    link.click();
+    // Some mobile browsers need another direct tap after an asynchronous fetch.
+    if (compactScreen.matches) {
+      link.textContent = '未自动下载？点此保存记录';
+      link.target = '_blank';
+      link.rel = 'noopener';
+      return link;
+    }
   } finally {
     link.remove();
-    setTimeout(()=>URL.revokeObjectURL(url),1000);
+    setTimeout(()=>URL.revokeObjectURL(url),compactScreen.matches ? 60000 : 1000);
   }
 }
 exportButton.addEventListener('click',async(event)=>{
@@ -833,11 +891,12 @@ exportButton.addEventListener('click',async(event)=>{
       }
       server={error:controller.signal.aborted?'等待运行记录超时。':error.message};
     }
-    downloadDiagnostics({version:server.version || '0.4.3.10',...local,
+    const download=downloadDiagnostics({version:server.version || '0.4.3.10',...local,
       speechTransport:follower.transport.diagnostics(),errors:runtimeErrors.slice(),server});
     if(server.error || server.latest_speech?.error)
-      notify('服务端记录未完整获取，已导出本地诊断，请稍后重试。',true);
-    else notify('已导出运行记录，含台词及识别内容，请妥善保管。');
+      notify('服务端记录未完整获取，已导出本地诊断，请稍后重试。',true,download);
+    else notify(download ? '运行记录已生成，含台词及识别内容，请妥善保管。' :
+      '已导出运行记录，含台词及识别内容，请妥善保管。',false,download);
   } catch(error) {
     notify('运行记录导出失败，请重试。',true);
   } finally {

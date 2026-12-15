@@ -1,3 +1,4 @@
+import {compactQuery} from './mobile.js';
 // Capture happens in the browser. Only the clean recording is uploaded, never the prompt UI.
 const preferredDevices = 'joysun.capture.devices.v1';
 const kindName = {video: '摄像头', audio: '麦克风'};
@@ -10,6 +11,10 @@ const FINALIZE_TIMEOUT_MS = 100000;
 const MAX_VIDEO_OPEN_ATTEMPTS = 4;
 const HANDOFF_STORAGE = 'joysun.capture.handoff.v1';
 const HANDOFF_INTERVAL_MS = 1200;
+
+function mobileLayout() {
+  return Boolean(globalThis.window?.matchMedia?.(compactQuery)?.matches);
+}
 
 function stopStream(stream) {
   stream?.getTracks().forEach(track => { if (track.readyState !== 'ended') track.stop(); });
@@ -158,7 +163,10 @@ async function waitForFrame(video, {stream = video.srcObject, requireMetadata = 
       if (video.srcObject !== stream || settled) return;
       if (event?.type === 'loadedmetadata') metadata = true;
       if (!metadata || !video.videoWidth || !video.videoHeight || video.readyState < 2) return;
-      if (!video.requestVideoFrameCallback) return finish();
+      // The preview is hidden until activation. Mobile browsers can suspend
+      // compositor callbacks for a hidden video even after decoding a frame.
+      // Still require the new stream, metadata, decoded data and play().
+      if (!video.requestVideoFrameCallback || mobileLayout()) return finish();
       if (frameRequest === null) frameRequest = video.requestVideoFrameCallback(() => {
         frameRequest = null;
         if (video.srcObject === stream && video.videoWidth && video.videoHeight) finish();
@@ -424,7 +432,8 @@ export class StudioMedia {
     const row = {time: new Date().toISOString(), kind, stage};
     for (const key of ['errorName', 'label', 'selectedDevice', 'late', 'fallback', 'phase',
       'profile', 'requestedWidth', 'requestedHeight', 'requestedFps', 'actualWidth',
-      'actualHeight', 'actualFps', 'elapsedMs', 'attempt', 'pageId', 'previousPageId',
+      'actualHeight', 'actualFps', 'requestedFacingMode', 'actualFacingMode',
+      'elapsedMs', 'attempt', 'pageId', 'previousPageId',
       'releasedAt', 'cameraLive', 'audioLive', 'pendingVideo', 'pendingAudio', 'provisionalCount',
       'stoppedTrackCount', 'persisted', 'generation', 'waitMs']) {
       if (details[key] !== undefined) row[key] = details[key];
@@ -470,6 +479,9 @@ export class StudioMedia {
     const specific = id ? {deviceId: {exact: id}} : {};
     if (kind === 'audio') return {audio: specific, video: false};
     if (profile === 'native') return {audio: false, video: id ? specific : true};
+    // An explicit device always wins. Phones without a front camera can
+    // still satisfy this optional preference with their available camera.
+    if (!id && mobileLayout()) specific.facingMode = {ideal: 'user'};
     const landscape = outputSize('16:9', quality.height);
     return {audio: false, video: {...specific, width: {ideal: landscape.width},
       height: {ideal: landscape.height}, frameRate: {ideal: quality.fps}}};
@@ -488,7 +500,7 @@ export class StudioMedia {
     const requested = kind === 'video' && constraints.video !== true ? constraints.video : {};
     this.diagnose(kind, 'getUserMedia_start', {profile, selectedDevice: Boolean(id),
       requestedWidth: requested.width?.ideal, requestedHeight: requested.height?.ideal,
-      requestedFps: requested.frameRate?.ideal});
+      requestedFps: requested.frameRate?.ideal, requestedFacingMode: requested.facingMode?.ideal});
     const started = performance.now();
     const token = {abandoned: false};
     const cancelled = new Promise((_, reject) => {
@@ -516,6 +528,7 @@ export class StudioMedia {
       const track = liveTrack(stream), settings = track?.getSettings?.() || {};
       this.diagnose(kind, 'getUserMedia_ready', {profile, label: track?.label || '',
         actualWidth: settings.width, actualHeight: settings.height, actualFps: settings.frameRate,
+        actualFacingMode: kind === 'video' && mobileLayout() ? settings.facingMode : undefined,
         elapsedMs: Math.round(performance.now() - started)});
       return stream;
     } catch (error) {

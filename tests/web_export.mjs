@@ -8,11 +8,11 @@ import {CaptureWorkflow} from '../web/workflow.js';
 const studio=fs.readFileSync(new URL('../web/studio.js',import.meta.url),'utf8');
 const code=studio.slice(studio.indexOf('const exportButton ='),studio.indexOf('async function init()'));
 const bindExport=Function('$','document','media','workflow','prompt','follower','runtimeErrors',
-  'notify','URL','setTimeout','clearTimeout','navigator',code);
+  'notify','URL','setTimeout','clearTimeout','navigator','workspace','compactScreen',code);
 const success=()=>Response.json({version:'0.4.3.10',latest_speech:{rows:[{text:'完成'}]}});
 const prior=globalThis.fetch;
 
-function harness() {
+function harness(phone=false) {
   const files=[],requests=[],notices=[],timers=new Set(),urls=new Map();
   const button={textContent:'导出运行记录',disabled:false,
     setAttribute(k,v){this[k]=v;},removeAttribute(k){delete this[k];},
@@ -39,12 +39,14 @@ function harness() {
     unlocked(){
       assert.equal(button.disabled,false);assert.equal(button.textContent,'导出运行记录');
       assert.equal(button['aria-busy'],undefined);
-      while(timers.size)fire(1000);
+      while(timers.size)fire(phone?60000:1000);
       assert.equal(urls.size,0);
     }};
   globalThis.fetch=(path,options)=>{requests.push({path,...options});return h.reply(options);};
   bindExport(id=>{assert.equal(id,'exportDiagnostics');return button;},document,media,workflow,prompt,
-    follower,[],message=>notices.push(message),url,schedule,id=>timers.delete(id),{userAgent:'mock'});
+    follower,[],(message,error,link)=>{notices.push(message);h.link=link;},url,schedule,
+    id=>timers.delete(id),{userAgent:'mock'},
+    {diagnostics:()=>({revision:'M1',layout:phone?'phone':'desktop'})},{matches:phone});
   return h;
 }
 
@@ -143,8 +145,22 @@ async function timeoutDoesNotCancelSaveOrBlockRetry() {
   assert.ok((await h.report()).server.latest_speech);
 }
 
+async function phoneReportContainsOriginalDataAndLayout() {
+  const h=harness(true);await h.button.click();
+  const report=await h.report();
+  assert.deepEqual(report.display,{revision:'M1',layout:'phone'});
+  assert.equal(report.server.latest_speech.rows[0].text,'完成');
+  assert.equal(report.prompt.displayLines[0],'第一段');
+  assert.ok(h.link.download.endsWith('.json'));
+  h.link.click();
+  assert.equal(h.files.length,2);
+  assert.equal(h.files[0].blob,h.files[1].blob);
+  assert.equal(h.requests.length,1);
+  h.unlocked();
+}
+
 try {
-  for(const test of [duplicateClicksDuringBodyReadAndNewTake,waitForSpeechStopAndIgnoreFastDoubleClick,
+  for(const test of [phoneReportContainsOriginalDataAndLayout,duplicateClicksDuringBodyReadAndNewTake,waitForSpeechStopAndIgnoreFastDoubleClick,
     conflictSkipsDownloadAndErrorsAllowRetry,timeoutDoesNotCancelSaveOrBlockRetry]) {
     await test();
     console.log('PASS',test.name);

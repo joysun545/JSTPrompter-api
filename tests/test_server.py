@@ -93,6 +93,20 @@ class ServerTests(unittest.TestCase):
                      "/%2e%2e%2fprivate.js", "/data/studio.sqlite3", "/api/overlay"):
             self.request(path, status=404)
 
+    def test_m1_entry_and_assets(self):
+        page = self.request("/").decode()
+        self.assertIn('data-ui-revision="M1"', page)
+        self.assertIn('viewport-fit=cover', page)
+        self.assertIn('href="/mobile.css"', page)
+        for name in ("exportDiagnostics", "record", "preview", "prompt", "play",
+                     "changeScript", "openCues", "openSettings", "fullBtn"):
+            self.assertEqual(page.count('id="' + name + '"'), 1)
+        for path, mime in (("/mobile.js", "text/javascript"), ("/mobile.css", "text/css")):
+            self.assertTrue(self.request(path))
+            self.assertEqual(self.response.get_content_type(), mime)
+            self.assertEqual(self.response["Cache-Control"], "no-store")
+        self.assertIn(b"./mobile.js", self.request("/studio.js"))
+
     def test_cookie_bootstrap_and_script_isolation(self):
         self.request("/api/health", headers={"Cookie": None})
         self.assertIn("__Host-jstp=", self.response["Set-Cookie"])

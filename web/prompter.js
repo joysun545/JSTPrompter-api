@@ -157,7 +157,12 @@ export class Prompter {
     this.resize.observe(this.window);
     this.handleFullscreen = () => { this.refreshLayout(); this.emit(); };
     this.handleKey = e => {
-      if (document.fullscreenElement !== this.fullscreenTarget || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (!this.isFullscreen() || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (this.pageFull && e.key === 'Escape') {
+        e.preventDefault();
+        this.setPageFull(false);
+        return;
+      }
       if (e.key === ' ' && e.target.tagName === 'BUTTON') return;
       const actions = {' ':() => this.userToggle(), ArrowLeft:() => this.step(-1), ArrowUp:() => this.step(-1),
         ArrowRight:() => this.step(1), ArrowDown:() => this.step(1), Home:() => this.reset()};
@@ -180,15 +185,13 @@ export class Prompter {
       const lease = this.recordingLayoutLease; this.recordingLayoutLease = null; this.releaseLayout(lease);
     }
     this.recordingState = state;
-    this.recordButton.textContent = state.recording ? '停止录制' : '开始录制';
-    this.recordButton.disabled = Boolean(state.saving);
-    this.recordButton.classList.toggle('is-recording', Boolean(state.recording));
+    this.paintControls();
   }
 
   snapshot() {
     return {lines:this.lines, alignmentLines:this.alignmentLines, index:this.index, title:this.title, mode:this.options.mode,
       options:{...this.options}, playing:this.playing,
-      fullscreen:document.fullscreenElement === this.fullscreenTarget, finished:this.finished,
+      fullscreen:this.isFullscreen(), finished:this.finished,
       seekRevision:this.seekRevision, displayMaxChars:DISPLAY_ROW_LETTERS,
       layout:{...this.layoutMeta, guideRawAnchor:this.guideRawAnchor, frozen:this.layoutLocks.size > 0, pending:this.layoutPending,
         lockReasons:Array.from(this.layoutLocks, lease => lease.reason)},
@@ -544,11 +547,8 @@ export class Prompter {
     this.marker.hidden = !opt.guide || !this.lines.length;
     this.empty.hidden = !!this.lines.length;
     this.fullPos.textContent = this.lines.length ? `${this.index + 1} / ${this.lines.length}` : '0 / 0';
-    const recording = Boolean(this.recordingState?.recording);
-    this.recordButton.textContent = recording ? '停止录制' : '开始录制';
-    this.recordButton.classList.toggle('is-recording', recording);
+    this.paintControls();
     this.fullTitle.textContent = this.title;
-    this.playButton.textContent = this.playing ? '暂停' : '开始';
     // Rebuild only a small window around the cursor for long scripts.
     const first = Math.max(0,this.index - 3);
     const last = Math.min(this.lines.length - 1,this.index + 5);
@@ -596,13 +596,70 @@ export class Prompter {
     this.onChange(this.snapshot());
   }
 
+  setFullscreenControls(controls) {
+    this.transport = controls;
+    this.paintControls();
+  }
+
+  paintControls() {
+    const recording = Boolean(this.recordingState?.recording);
+    const controls = this.transport;
+    this.recordButton.textContent = controls?.record || (recording ? '停止录制' : '开始录制');
+    this.recordButton.disabled = Boolean(this.recordingState?.saving || controls?.recordDisabled);
+    this.recordButton.classList.toggle('is-recording', recording);
+    this.playButton.textContent = controls?.play || (this.playing ? '暂停' : '开始');
+    this.playButton.disabled = Boolean(controls?.playDisabled);
+  }
+
+  isFullscreen() {
+    return Boolean(this.pageFull || document.fullscreenElement === this.fullscreenTarget);
+  }
+
+  // An in-page fallback also works on phones that can only fullscreen a
+  // video element. Keep the whole stage mounted so media and row locks survive.
+  setPageFull(value) {
+    const stage = this.fullscreenTarget;
+    this.pageFull = value;
+    stage.classList.toggle('page-full', value);
+    if (value) {
+      this.previousFocus = document.activeElement;
+      this.inertSiblings = [];
+      for (let node = stage; node && node !== document.body; node = node.parentElement) {
+        for (const sibling of node.parentElement.children) {
+          if (sibling !== node && !sibling.inert && sibling.id !== 'toast') {
+            this.inertSiblings.push(sibling);
+            sibling.inert = true;
+          }
+        }
+      }
+      this.playButton.focus({preventScroll:true});
+    } else {
+      for (const el of this.inertSiblings) el.inert = false;
+      this.inertSiblings = [];
+      this.previousFocus?.focus?.({preventScroll:true});
+    }
+    document.dispatchEvent(new Event('pagefullchange'));
+    this.handleFullscreen();
+  }
+
   async toggleFullscreen() {
-    if (document.fullscreenElement === this.fullscreenTarget) return document.exitFullscreen();
-    if (!this.fullscreenTarget?.requestFullscreen) throw new Error('当前浏览器没有提供全屏模式。');
-    return this.fullscreenTarget.requestFullscreen();
+    if (this.fullscreenPending) return;
+    this.fullscreenPending = true;
+    try {
+      if (this.pageFull) return this.setPageFull(false);
+      if (document.fullscreenElement === this.fullscreenTarget) return await document.exitFullscreen();
+      if (this.fullscreenTarget?.requestFullscreen && document.fullscreenEnabled !== false) {
+        try { return await this.fullscreenTarget.requestFullscreen(); }
+        catch { /* Native stage fullscreen unavailable, use the current viewport. */ }
+      }
+      if (this.fullscreenTarget?.isConnected && this.fullscreenTarget.clientWidth) this.setPageFull(true);
+    } finally {
+      this.fullscreenPending = false;
+    }
   }
 
   dispose() {
+    if (this.pageFull) this.setPageFull(false);
     this.halt();
     this.layoutLocks.clear();
     this.resize.disconnect();

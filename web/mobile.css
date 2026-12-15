@@ -1,0 +1,383 @@
+/* M1 · The phone uses the original controls, templates and recording session.
+   The breakpoint is shared with camera acquisition in mobile.js. */
+.mobileOnly { display: none; }
+
+body.phone {
+  --left: env(safe-area-inset-left, 0px);
+  --right: env(safe-area-inset-right, 0px);
+  --top: env(safe-area-inset-top, 0px);
+  --bottom: env(safe-area-inset-bottom, 0px);
+  --nav-height: 52px;
+  --gutter: 9px;
+  padding: var(--top) var(--right) calc(var(--nav-height) + var(--bottom)) var(--left);
+  grid-template: auto minmax(0,1fr) / minmax(0,1fr);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+.phone button, .phone a { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.phone button:active:not(:disabled) { filter: brightness(1.25); }
+.phone .mobileOnly { display: flex; }
+.phone .rail {
+  position: static; z-index: auto; width: 100%; height: auto;
+  padding: 5px 12px; border: 0; background: var(--bg);
+  display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 5px;
+}
+.phone .brand { display: flex; padding: 0; gap: 7px; height: 44px; min-width: 0; }
+.phone .brandmark { width: 32px; height: 32px; border-radius: 8px; }
+.phone .brand strong { font-size: 14px; }
+.phone .brand small { font-size: 11px; margin-top: 2px; letter-spacing: 1.4px; }
+.phone .brand i[data-i] { margin: 0; }
+.phone .railfoot {
+  flex-direction: row; align-items: center; gap: 12px;
+  margin: 0; padding: 0; border: 0;
+}
+.phone .railfoot .online { font-size: 10px; gap: 5px; white-space: nowrap; }
+.phone .railfoot .diagnostic-export {
+  height: 40px; font-size: 12px; padding: 0 10px; text-align: center;
+  border-color: #404942; border-radius: 9px; white-space: nowrap; min-width: 94px;
+}
+.phone .rail nav {
+  position: fixed; z-index: 8;
+  inset: auto 0 0; padding: 0 var(--right) var(--bottom) var(--left);
+  display: flex; gap: 0; align-items: center; background: var(--rail);
+  border-top: 1px solid var(--line); overflow: hidden;
+}
+.phone .rail nav h2, .phone #navFull, .phone .rail .nav.active::after { display: none; }
+.phone .rail .nav {
+  flex: 1; flex-direction: row; gap: 6px; margin: 0; min-width: 0;
+  height: calc(var(--nav-height) - 1px); padding: 0 2px; justify-content: center;
+  font-size: 13px; font-weight: 550; color: var(--muted); white-space: nowrap;
+}
+.phone .rail .nav span { display: inline; }
+.phone .rail .nav.active { background: none; color: var(--lime); }
+.phone .rail nav i[data-i] svg { width: 18px; height: 18px; }
+.phone main { padding: 0 var(--gutter) var(--gutter); }
+.phone .workgrid, .phone .workmain {
+  display: block; height: 100%; width: 100%; overflow: visible;
+}
+.phone .monitor {
+  height: 100%; width: 100%; display: grid;
+  grid-template:
+    'title' 54px
+    'preview' minmax(0,1fr)
+    'devices' 42px
+    'modes' 50px
+    'controls' 64px / minmax(0,1fr);
+  border-radius: 15px;
+}
+.phone .monitor > .panelhead, .phone #cameraState { display: none; }
+.phone .takeHead {
+  grid-area: title; min-width: 0; gap: 8px; padding: 0 9px;
+  align-items: center; border-bottom: 1px solid var(--line);
+}
+.phone #openCues {
+  display: flex; align-items: center; gap: 7px; text-align: left;
+  min-height: 44px; padding: 0 2px; min-width: 0; flex: 1;
+}
+.phone #openCues > span { min-width: 0; }
+.phone #openCues strong, .phone #openCues small {
+  display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.phone #openCues strong { font-size: 14px; }
+.phone #openCues small { font-size: 11px; margin-top: 2px; color: var(--muted); }
+.phone #openCues i { color: var(--lime); }
+.phone #openCues i:last-child { color: var(--muted); }
+.phone #openCues i:last-child svg { width: 14px; }
+.phone #changeScript, .phone #fullBtn, .phone #openSettings {
+  display: inline-flex; margin: 0; width: auto; gap: 5px; padding: 0 9px;
+  font-size: 13px; font-weight: 550; height: 40px; white-space: nowrap;
+  align-items: center; border-radius: 8px;
+}
+.phone #fullBtn, .phone #openSettings { background: #282e2b; color: #e2e9df; border: 1px solid #404942; }
+.phone #changeScript i svg, .phone #fullBtn i svg, .phone #openSettings i svg {
+  width: 16px; height: 16px;
+}
+.phone #stage { grid-area: preview; min-width: 0; height: 100%; }
+.phone .monitorTag, .phone .tc { top: 9px; padding: 4px 7px; font-size: 11px; }
+.phone .monitorTag { left: 9px; }
+.phone .tc { right: 9px; }
+.phone #promptBox { min-height: 0; }
+.phone #speechLine {
+  position: absolute; left: 4%; bottom: 2%; width: 92%; pointer-events: none;
+  text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  text-shadow: 0 1px 4px #000, 0 1px 6px #000; font-size: 12px; color: #ebf6e9;
+}
+.phone #speechLine:empty { display: none; }
+.phone #stage:is(:fullscreen, .page-full) #speechLine { display: none; }
+.phone #drag, .phone #resize { touch-action: none; -webkit-user-select: none; user-select: none; }
+.phone #drag { width: 70%; height: 32px; left: 15%; }
+.phone #drag span { width: 36px; left: calc(50% - 18px); top: 6px; }
+.phone #resize { width: 36px; height: 36px; clip-path: none; background: none; }
+.phone #resize::after {
+  content: ''; display: block; position: absolute; bottom: 2px; right: 2px;
+  width: 17px; height: 17px; clip-path: polygon(100% 0,100% 100%,0 100%);
+  background: repeating-linear-gradient(135deg, transparent 0 2px, #dce6d2a0 3px 4px);
+}
+.phone .js-prompt-reel { padding-inline: clamp(9px, 4%, 24px); }
+.phone .signalbar {
+  grid-area: devices; padding: 0 11px; gap: 8px; font-size: 12px;
+  background: #171b19; border-block: 1px solid #303832;
+}
+.phone .signalbar button {
+  font-size: inherit; gap: 5px; max-width: none; height: 40px; min-width: max-content;
+  position: static; transform: none; background: transparent; border: 0; padding: 0;
+}
+.phone .signalbar .enabled { color: var(--lime); }
+.phone #formatSummary {
+  font: 11px var(--mono); white-space: nowrap; color: var(--muted);
+  text-overflow: ellipsis; overflow: hidden;
+}
+.phone .quickTools { grid-area: modes; align-items: center; gap: 10px; padding: 6px 10px 2px; }
+.phone .quickTools #modes { flex: 1; min-width: 0; }
+.phone .quickTools #openSettings { margin-left: auto; }
+.phone .modes { gap: 4px; }
+.phone .modes button {
+  flex-direction: row; height: 41px; gap: 5px; border-radius: 8px;
+  padding: 0 2px; font-size: 13px; white-space: nowrap;
+}
+.phone .transport {
+  grid-area: controls; display: grid; grid-template-columns: minmax(0,1.65fr) minmax(0,1fr);
+  padding: 8px 10px 10px; gap: 10px;
+}
+.phone .transportLeft {
+  height: 100%; display: grid; grid-template-columns: 44px minmax(0,1fr) 44px; gap: 2px;
+  border-radius: 9px; background: #2b322e;
+}
+.phone .transportLeft button, .phone #record {
+  width: 100%; height: 100%; min-width: 0; gap: 6px; font-size: 14px;
+  line-height: 1.15; padding: 0 2px; white-space: nowrap; border-radius: 9px;
+}
+.phone #play { background: #394530; color: #e0f7bc; border-color: #526148; }
+.phone #record { font-weight: 650; }
+.phone #record.rec { color: #ffe8e6; background: #762d29; border-color: #ff867c; }
+.phone #record.rec .recicon { background: var(--red); }
+
+/* Use the platform modal for focus, Escape, and the system back gesture. */
+.phone dialog {
+  max-height: calc(var(--visible-height, 100dvh) - var(--top) - var(--bottom) - 16px);
+  max-width: calc(100vw - var(--left) - var(--right) - 16px);
+  overflow: auto; overscroll-behavior: contain; padding: 16px;
+}
+.phone dialog.mobileSheet {
+  --sheet-height: min(76dvh, 630px);
+  width: min(100%, 590px); height: var(--sheet-height);
+  max-width: calc(100% - var(--left) - var(--right));
+  max-height: calc(100dvh - var(--top) - 6px);
+  margin: auto auto 0; inset: auto var(--right) 0 var(--left);
+  border-radius: 18px 18px 0 0; padding: 0 0 var(--bottom); overflow: hidden;
+  border: 1px solid #485449; background: var(--panel);
+}
+.phone #cueSheet { --sheet-height: min(65dvh, 520px); }
+.phone .mobileSheet > .panel { height: 100%; border: none; border-radius: 0; }
+.phone .mobileSheet .panelhead { height: 48px; padding-inline: 16px 9px; }
+.phone .mobileSheet h2 { font-size: 16px; }
+.phone .mobileSheet .iconbtn, .phone dialog .iconbtn {
+  flex: none; height: 42px; width: 42px; align-items: center; justify-content: center;
+}
+.phone .mobileSheet #editCurrent { height: 44px; margin-left: auto; font-size: 13px; }
+.phone .mobileSheet .scriptPanel { grid-template-rows: 48px 62px 2px minmax(0,1fr); }
+.phone .cuelist button {
+  min-height: 44px; align-items: center; padding: 8px 10px; font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.phone .episode { max-width: 50px; overflow: hidden; }
+.phone .mobileSheet .inspector { grid-template-rows: 48px auto minmax(0,1fr); }
+.phone .tabs { margin-top: 8px; }
+.phone .tabs button { height: 40px; font-size: 14px; }
+.phone .settings {
+  overflow: auto; min-height: 0; padding: 0 16px 16px; overflow-wrap: anywhere;
+}
+.phone .settings h3 { font-size: 14px; }
+.phone .hint, .phone .speechinfo, .phone .rangefield output { font-size: 12px; }
+.phone .rangefield, .phone .switches label, .phone .setrow, .phone .selectline { font-size: 14px; }
+.phone .rangefield { margin: 6px 0; gap: 2px; }
+.phone input[type=range] {
+  height: 36px; margin: 0; background-size: 100% 5px; background-position: center; background-repeat: no-repeat;
+}
+.phone input[type=range]::-webkit-slider-thumb { width: 19px; height: 19px; }
+.phone .switches { gap: 0; }
+.phone .switches label { min-height: 45px; }
+.phone .toggle { width: 42px; height: 24px; }
+.phone .toggle::after { width: 18px; height: 18px; }
+.phone .toggle:checked::after { left: 21px; }
+.phone .swatches button { width: 34px; height: 34px; border-width: 4px; }
+.phone .devicebtn, .phone .groupheader button, .phone .button { min-height: 40px; }
+.phone .selectline select, .phone .selectline input, .phone .selectline textarea,
+.phone .libraryTools input { min-height: 42px; font-size: 16px; max-width: 100%; }
+.phone .twoCols { grid-template-columns: repeat(2, minmax(0,1fr)); }
+.phone .libraryTools { flex-wrap: wrap; padding: 0 0 6px; gap: 8px; }
+.phone .libraryTools > div { width: 100%; display: flex; }
+.phone .libraryTools input { flex: 1 1 100%; width: 100%; }
+.phone .libraryTools .button { flex: 1; }
+.phone .libraryTools > div:has(#addScript[hidden]) { display: none; }
+.phone .guest-note { margin: 2px 0 6px; line-height: 1.45; }
+.phone .librow { align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px; }
+.phone .rowactions { width: 100%; }
+.phone .rowactions > * { min-height: 40px; padding-inline: 5px; flex: 1; font-size: 13px; }
+.phone .rowactions a { flex: 1.6; }
+.phone .rowactions > :last-child:not(:first-child):is(button) { color: #ffada6; }
+.phone .modalhead h2 { font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.phone #editor {
+  width: min(600px, 96vw); margin-block: 0; top: calc(var(--visible-top, 0px) + var(--top) + 8px);
+  padding: 0 14px;
+}
+.phone #editForm .modalhead, .phone #editForm .modalfoot {
+  position: sticky; background: #1b211d; padding: 5px 0; z-index: 1;
+}
+.phone #editForm .modalhead { top: 0; }
+.phone #editForm .modalfoot { bottom: 0; flex-wrap: wrap; gap: 5px; }
+.phone #editForm .modalfoot .button { padding-inline: 8px; }
+.phone #editBody { height: clamp(105px, calc(var(--visible-height, 100dvh) - 260px), 56dvh); }
+.phone #takePlayer { height: min(64dvh,600px); margin: 4px 0 0; }
+.phone .toast {
+  width: max-content; bottom: calc(var(--nav-height) + var(--bottom) + 10px);
+  overflow-wrap: anywhere; max-height: 35dvh; overflow-y: auto; pointer-events: none;
+}
+.phone #capture-recovery {
+  overflow-wrap: anywhere; max-height: 35dvh; overflow-y: auto;
+  bottom: calc(var(--bottom) + var(--nav-height) + 8px) !important;
+}
+
+/* Reserve space for all five live controls, including a cancellable countdown.
+   No hardcoded wrapping or invisible second row over the script. */
+.phone #stage:is(:fullscreen, .page-full) {
+  --bar: 64px;
+  height: 100dvh !important;
+}
+/* Show the same crop as the saved take, even if screen and output have
+   different shapes. The text and controls occupy the entire safe viewport. */
+.phone #stage:is(:fullscreen, .page-full) #frame {
+  inset: 50% auto auto 50% !important; transform: translate(-50%, -50%);
+  width: var(--shot-width, 100%) !important; height: var(--shot-height, 100%) !important;
+}
+.phone #stage:is(:fullscreen, .page-full) .monitorTag {
+  top: calc(var(--top) + 10px); left: calc(var(--left) + 10px);
+}
+.phone #stage:is(:fullscreen, .page-full) .tc {
+  top: calc(var(--top) + 10px); right: calc(var(--right) + 10px);
+}
+.phone #stage:is(:fullscreen, .page-full) .js-prompt-window {
+  inset: calc(var(--top) + 40px) var(--right) calc(var(--bottom) + var(--bar)) var(--left);
+}
+.phone #stage:is(:fullscreen, .page-full) .js-prompt-reel {
+  padding-inline: clamp(14px, 5%, 42px);
+}
+.phone #stage:is(:fullscreen, .page-full) .js-prompt-line {
+  font-size: var(--prompt-effective-size, var(--prompt-size));
+}
+.phone #stage:is(:fullscreen, .page-full) .js-prompt-fullbar {
+  gap: 5px; padding: 8px calc(7px + var(--right)) calc(8px + var(--bottom)) calc(7px + var(--left));
+  height: calc(var(--bar) + var(--bottom)); min-height: 0;
+  display: grid; grid-template-columns: 1fr 1fr 1fr 1.38fr 1.38fr;
+  background: #101512ee;
+}
+.phone .js-prompt-fulltitle { display: none; }
+.phone .js-prompt-fullpos {
+  position: fixed; top: calc(12px + var(--top)); left: 50%;
+  transform: translateX(-50%); font: 13px/22px var(--mono);
+  color: #eef6e6; text-shadow: 0 1px 3px #000; white-space: nowrap;
+}
+.phone .js-prompt-button {
+  min-width: 0; height: 46px; font-size: 13px; letter-spacing: 0; font-weight: 550;
+  white-space: nowrap; padding: 0; color: var(--ink); background: #28302b; border-color: #445043;
+}
+.phone .js-prompt-button:nth-of-type(2) { background: #37472b; color: var(--lime); }
+.phone .js-prompt-button:nth-of-type(4) { background: var(--red); border-color: var(--red); color: #301412; }
+.phone .js-prompt-button.is-recording { background: #732620; color: #fff3ee; border-color: var(--red); }
+
+@media (max-width: 389px) {
+  body.phone { --gutter: 6px; }
+  .phone .rail { padding-inline: 9px; }
+  .phone .railfoot { gap: 8px; }
+  .phone .railfoot .online { font-size: 0; gap: 0; }
+  .phone .takeHead, .phone .quickTools, .phone .transport { padding-inline: 7px; gap: 6px; }
+  .phone .signalbar { padding-inline: 7px; gap: 5px; }
+  .phone .meter { width: 21px; }
+  .phone #openCues { gap: 4px; }
+  .phone .modes button { gap: 3px; }
+  .phone #changeScript, .phone #fullBtn, .phone #openSettings { padding-inline: 7px; gap: 4px; }
+  .phone .transportLeft button, .phone #record { gap: 4px; font-size: 13px; }
+}
+@media (max-width: 350px) {
+  .phone #openCues > i:first-child, .phone #changeScript i, .phone #play i, .phone .modes i { display: none; }
+  .phone .js-prompt-button { font-size: 12px; }
+  .phone #editForm .modalfoot span:nth-child(2) { display: none; }
+}
+@media (max-height: 630px) {
+  body.phone { --nav-height: 46px; --gutter: 5px; }
+  .phone .rail { padding-block: 1px; }
+  .phone .monitor { grid-template-rows: 48px minmax(0,1fr) 42px 46px 56px; }
+  .phone .transport { padding-block: 5px 7px; }
+  .phone dialog.mobileSheet, .phone #cueSheet { --sheet-height: calc(100dvh - var(--top) - 6px); }
+  .phone #editForm .modalhead, .phone #editForm .modalfoot { position: static; }
+}
+
+/* In landscape free the full left side for the camera. The right hand
+   controls stay beside the preview even on short screens. */
+@media (orientation: landscape) and (min-width: 540px) {
+  body.phone { --nav-height: 0px; --gutter: 6px; }
+  .phone .rail { padding: 2px 8px; }
+  .phone .rail nav {
+    position: static; padding: 0; flex: 1; max-width: 445px;
+    border: none; background: transparent; margin: 0 4px;
+  }
+  .phone .rail .nav { height: 43px; font-size: 12px; gap: 4px; }
+  .phone .rail .nav.active { background: #2c3626; }
+  .phone .monitor {
+    grid-template:
+      'preview title' 54px
+      'preview devices' 42px
+      'preview spacer' minmax(0,1fr)
+      'preview modes' 48px
+      'preview controls' 60px / minmax(0,1fr) clamp(282px, 38%, 364px);
+  }
+  .phone .takeHead, .phone .transport, .phone .quickTools, .phone .signalbar { padding-inline: 6px; gap: 5px; }
+  .phone #openCues > i:first-child, .phone #changeScript i, .phone #play i { display: none; }
+  .phone #openCues { gap: 3px; }
+  .phone #changeScript, .phone #fullBtn, .phone #openSettings { padding-inline: 6px; }
+  .phone .transportLeft button, .phone #record { font-size: 13px; gap: 4px; }
+  .phone .meter { width: 16px; }
+  .phone .signalbar { font-size: 11px; }
+  .phone #formatSummary { font-size: 10px; }
+  .phone .modes button { gap: 3px; }
+  .phone dialog.mobileSheet { width: min(420px, 80vw); margin-right: 0; }
+  .phone .libraryTools { flex-wrap: nowrap; }
+  .phone .libraryTools input { flex: 1; width: auto; }
+  .phone .libraryTools > div { width: auto; white-space: nowrap; }
+  .phone .libraryTools .button { flex: none; }
+  .phone .librow { flex-wrap: nowrap; margin: 6px 0; padding: 8px; }
+  .phone .rowactions { width: auto; }
+  .phone .rowactions > * { flex: none; padding-inline: 8px; white-space: nowrap; }
+  .phone #stage:is(:fullscreen,.page-full) { --bar: 56px; }
+  .phone #stage:is(:fullscreen,.page-full) .js-prompt-fullbar {
+    padding-block: 5px calc(5px + var(--bottom));
+  }
+}
+@media (orientation: landscape) and (max-width: 759px) {
+  .phone .rail nav i[data-i], .phone .brand i[data-i] { display: none; }
+  .phone .railfoot .online { font-size: 0; gap: 0; }
+  .phone .railfoot { gap: 6px; }
+}
+@media (max-height: 290px), (max-height: 439px) and (max-width: 539px) {
+  .phone .workgrid { overflow-y: auto; }
+  .phone .workmain { min-height: 224px; }
+  .phone #libraryView { display: block; overflow-y: auto; }
+  .phone #libraryList { overflow: visible; }
+}
+@media (max-height: 439px) and (max-width: 539px) {
+  .phone .workmain { min-height: 360px; }
+}
+
+.phone .toast a {
+  display: block; color: var(--lime); min-height: 40px; padding-top: 10px;
+  pointer-events: auto; text-align: center;
+}
+@media (orientation: landscape) and (max-width: 670px) {
+  .phone .brand strong { font-size: 12px; }
+  .phone .brandmark { width: 27px; height: 27px; }
+  .phone .rail .nav { font-size: 11px; }
+}
+@media (orientation: landscape) and (max-width: 609px) {
+  .phone .brandmark { display: none; }
+}
