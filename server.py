@@ -61,8 +61,11 @@ def make_service(diagnostics_dir=None):
         complete_row_active=enabled("JOYSUN_COMPLETE_ROW"),
         lexical_paint_active=enabled("JOYSUN_LEXICAL_PAINT"),
         tail_paint_active=enabled("JOYSUN_TAIL_PAINT"),
+        term_boundary_active=enabled("JOYSUN_TERM_BOUNDARY"),
         term_paint_active=enabled("JOYSUN_TERM_PAINT"),
+        paired_resume_active=enabled("JOYSUN_PAIRED_RESUME"),
         cue_rhythm_active=enabled("JOYSUN_CUE_RHYTHM"),
+        word_guard_active=enabled("JOYSUN_WORD_GUARD"),
         numeric_recovery_active=enabled("JOYSUN_NUMERIC_RECOVERY"),
         numeric_paint_active=enabled("JOYSUN_NUMERIC_PAINT"),
     )

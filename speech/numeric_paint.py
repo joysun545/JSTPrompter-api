@@ -1,4 +1,4 @@
-"""P6/P7: resume colour past a disputed integer without confirming the integer.
+"""P6/P7/P8: resume colour past a disputed integer without confirming the integer.
 
 Only the outgoing paint frame is projected. The matcher and its original
 numeric conflict, cue decisions and previous paint mechanisms remain intact.
@@ -336,8 +336,77 @@ def _count_run(view, base, end, conflicts, windows, trailing=False):
     return masks
 
 
+def _substituted_count(m, left, right, end):
+    """Return a literal Han replacement and its exact suffix, never a spoken number."""
+    # Only a literal, unique continuation starting at the counter will do.
+    tail = m.script[right:end]
+    if (not _ordinary(tail) or m.script.find(tail) != m.script.rfind(tail)
+            or not m.raw_transcript.endswith(tail) or not m.transcript.endswith(tail)):
+        return None
+    q = len(m.transcript)-len(tail)
+    if m._path[-len(tail):] != [(q+i, q+i+1, right+i, right+i+1, True)
+                                for i in range(len(tail))]:
+        return None
+    # Use both literal sides of the gap. No omissions, digits, identifiers,
+    # punctuation or folded equivalents inside the substituted word.
+    anchor = m.script[max(0, left-4):left]
+    before = m.raw_transcript[:-len(tail)]
+    if len(anchor) != 4 or not _ordinary(anchor):
+        return None
+    at = before.rfind(anchor, max(0, len(before)-8))
+    if at < 0:
+        return None
+    gap = before[at+len(anchor):]
+    if (not _ordinary(gap) or q-len(anchor+gap) < m._evidence_floor
+            or not m.transcript[:q].endswith(anchor+gap)
+            or anchor+gap+tail in m.script):
+        return None
+    return gap+tail
+
+
+def _word_for_count(view, previous, end, windows):
+    """Withhold a count crossed by a native commit after a Han substitution.
+
+    This is negative evidence only. Do not interpret homophones as numbers,
+    and never authorize a new cursor, turn, or transcript edit here.
+    """
+    if not previous or len(windows) < 2 or end-previous['cursor'] < 5:
+        return None
+    span = _span(view, previous['cursor'], end, 4)
+    if not span:
+        return None
+    left, right, _, mask = span
+    m, layout = view.inner, view.layout
+    raw_position = layout.raw_starts[previous['line_index']] + previous['raw_char_count']
+    if raw_position > layout.raw_starts[mask['line_index']] + mask['start']:
+        return None
+    proof = _substituted_count(m, left, right, end)
+    if not proof:
+        return None
+    first = len(m.transcript)-len(proof)
+    # Reconstruct ownership of the replacement and the whole suffix.
+    # No stale, low-volume or pre-seek observation can supply either.
+    expected = []
+    for owner, delta in reversed(windows):
+        n = min(len(delta), len(proof)-len(expected))
+        stop = len(proof)-len(expected)
+        if delta[-n:] != proof[stop-n:stop]:
+            return None
+        expected[:0] = [owner]*n
+        if len(expected) == len(proof):
+            break
+    if len(expected) != len(proof) or len(set(expected)) < 2:
+        return None
+    owners = []
+    for lo, hi, token in m._source_event_spans:
+        owners.extend([_native(token, 'window')]*max(0, hi-max(lo, first)))
+    return mask if owners == expected else None
+
+
 class NumericPaint:
-    def __init__(self, enabled, *, extended=True):
+    def __init__(self, enabled, *, extended=True, word_guard=True):
+        self.word_guard = bool(enabled and word_guard)
+        self.word_count = 0
         self.extended = extended
         self.enabled = enabled
         self.failure = self.last = self.epoch = self.visible = None
@@ -391,6 +460,18 @@ class NumericPaint:
             return
         projecting = base['source'] == 'hold'
         primary = matched.recovery_mode == 'exact' and matched.recovery_reason == 'exact_primary'
+        if (self.word_guard and not self.visible and not matched.numeric_conflicts
+                and matched.recovery_mode == 'exact' and base['source'] == 'committed'
+                and base['fresh'] and base['advanced'] and base['cursor'] == end
+                and len(self.excluded) < _MAX_GAPS):
+            mask = _word_for_count(view, self.previous, end, self.windows)
+            if mask and (not self.excluded or
+                         (mask['line_index'], mask['start']) >=
+                         (self.excluded[-1]['line_index'], self.excluded[-1]['end'])):
+                self._apply(packet, view, base, end, mask, False)
+                self.word_count += 1
+                self.last['reason'] = 'word_in_count_slot'
+                return
         if self.extended and self._series(packet, view, matched, end, projecting, primary):
             return
         if not primary:
@@ -520,4 +601,5 @@ class NumericPaint:
                     event['follow_input']['reading_progress'] = dict(paint)
         packet['follow_recovery']['numeric_paint'] = dict(
             enabled=True, extended=self.extended, applied_count=self.count, unconfirmed_count=len(self.excluded),
+            word_guard=self.word_guard, word_exclusions=self.word_count,
             last_application=self.last, failure=self.failure)

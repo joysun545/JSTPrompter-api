@@ -9,6 +9,7 @@ from speech.display_alignment_v0439 import _native
 from speech.lexical_paint import _ordinary
 from speech.numeric_paint import _frontier, _SEPARATORS, _CONTEXT
 from speech.tail_paint import _identity
+from speech.presentation_evidence_v0438 import PresentationEvidenceLedger
 
 # Whole technical terms only. A variant cannot match in the reverse direction
 # or as a syllable in another word. Keep plausible alternatives directional.
@@ -52,10 +53,31 @@ def _term(raw, observed):
     return None
 
 
-def _prove(view, anchor, deltas, guide):
+def _boundary_tail(view, anchor, guide):
+    """The ASR kept a surplus syllable just before an already visible row.
+
+    Its predecessor must be a literal match owned by that same voiced
+    window. This test alone never authorizes paint.
+    """
+    held, q, _ = anchor
+    return (0 < guide < len(view.layout.ends) and view.layout.starts[guide] == held+1
+            and view.inner._path[-1:] == [(q-1, q, held, held, False)])
+
+
+def _prove(view, anchor, deltas, guide, *, extended=False):
     m, layout = view.inner, view.layout
     held, q, owner = anchor
+    boundary = extended and _boundary_tail(view, anchor, guide)
+    # Reconsider exactly one inserted Han character. Its owner stays
+    # attached to it. An empty window is not a character or a witness.
+    if '' in deltas and not boundary:
+        return None
     observed = ''.join(deltas)
+    if boundary:
+        if not 2 <= len(observed) <= 6 or not _ordinary(observed):
+            return None
+        q -= 1
+        observed = m.transcript[q:q+1] + observed
     end = held + len(observed)
     left, start = held-_ANCHOR, q-_ANCHOR
     if (held != m.cursor or start < m._evidence_floor or end > layout.total_chars
@@ -63,13 +85,17 @@ def _prove(view, anchor, deltas, guide):
             or not m.raw_transcript.endswith(observed)):
         return None
     # Check the same four exact operations just before the frozen cursor.
-    if m._path[-_ANCHOR:] != [(start+i, start+i+1, left+i, left+i+1, True)
+    path = m._path[:-1] if boundary else m._path
+    if path[-_ANCHOR:] != [(start+i, start+i+1, left+i, left+i+1, True)
                              for i in range(_ANCHOR)]:
         return None
     raw = ''.join(layout.display_lines)[_frontier(layout, left):_frontier(layout, end)]
     heard = m.raw_transcript[-(_ANCHOR+len(observed)):]
     term = _term(raw, heard)
     if not term:
+        return None
+    if boundary and (term != ('term', _ANCHOR+1) or end > layout.ends[guide]
+                     or end >= layout.total_chars):
         return None
     key = m.script[left:end]
     alternate = normalize_alignment(heard)
@@ -81,12 +107,14 @@ def _prove(view, anchor, deltas, guide):
     owners = []
     for low, high, source in m._source_event_spans:
         owners.extend([_native(source, 'window')] * max(0, high-max(low, q-1)))
-    expected = [owner]
+    expected = [owner, owner] if boundary else [owner]
     for i, part in enumerate(deltas, 1):
         expected.extend([(*owner[:2], owner[2]+3*i, 'window')] * len(part))
     if owners != expected:
         return None
     kind, term_end = term
+    if boundary:
+        kind = 'term_after_empty_window' if '' in deltas else 'term_boundary'
     # The guide remains authoritative. Leave final-glyph handling to the
     # normal terminal path and require two windows for numeral-like terms.
     stop = min(end, layout.ends[guide], layout.total_chars-1)
@@ -99,7 +127,8 @@ def _prove(view, anchor, deltas, guide):
 
 
 class TermPaint:
-    def __init__(self, enabled):
+    def __init__(self, enabled, *, extended=True):
+        self.extended = extended
         self.enabled = enabled
         self.visible = self.anchor = self.last = self.failure = None
         self.deltas = []
@@ -122,12 +151,25 @@ class TermPaint:
         event, m = packet['asr_events'][0], view.inner
         owner, delta = _identity(packet, event), event['asr_delta']
         if (not owner or owner[3] != 'window' or len(packet['asr_events']) != 1
-                or not delta or not voice_rms <= event['window_rms'] <= 1
                 or event['capture_time_sec'] != packet['capture_time_sec']
-                or m.last_event_mode != 'delta' or m.last_event_fresh_chars != len(delta)
                 or m.raw_transcript != event['transcript'] or m.transcript != event['alignment_transcript']
-                or matched is None or matched.numeric_conflicts
                 or not (m.cursor == packet['reading_cursor'] == base['cursor'])):
+            self.anchor = None
+            return
+        if not delta:
+            # Keep only a complete row-final candidate across one real
+            # empty window in the same speech segment. Grant nothing yet.
+            if (self.extended and self.anchor and not self.deltas and matched is None
+                    and base['source'] == 'hold' and not packet['reading_advanced']
+                    and _boundary_tail(view, self.anchor, frame['visible_index'])
+                    and owner == (*self.anchor[-1][:2], self.anchor[-1][2]+3, 'window')):
+                self.deltas.append('')
+            else:
+                self.anchor = None
+            return
+        if (not voice_rms <= event['window_rms'] <= 1
+                or m.last_event_mode != 'delta' or m.last_event_fresh_chars != len(delta)
+                or matched is None or matched.numeric_conflicts):
             self.anchor = None
             return
         if base['source'] != 'hold':
@@ -146,8 +188,13 @@ class TermPaint:
                 or owner != (*previous[:2], previous[2]+3*(len(self.deltas)+1), 'window')):
             self.anchor = None
             return
+        if (self.extended and _boundary_tail(view, self.anchor, frame['visible_index'])
+                and (PresentationEvidenceLedger._ambiguous(matched)
+                     or matched.candidate_rejection not in ('', 'no_row_local_suffix_match'))):
+            self.anchor = None
+            return
         self.deltas.append(delta)
-        proof = _prove(view, self.anchor, self.deltas, frame['visible_index'])
+        proof = _prove(view, self.anchor, self.deltas, frame['visible_index'], extended=self.extended)
         if proof and proof[1]['cursor'] > (self.visible or base)['cursor']:
             kind, point = proof
             self.visible = dict(point, epoch=base['epoch'], source='committed', fresh=True, advanced=True)
@@ -180,4 +227,5 @@ class TermPaint:
                 if 'follow_input' in event:
                     event['follow_input']['reading_progress'] = dict(paint)
         packet['follow_recovery']['term_paint'] = dict(
-            enabled=True, applied_count=self.count, last_application=self.last, failure=self.failure)
+            enabled=True, extended=self.extended, applied_count=self.count,
+            last_application=self.last, failure=self.failure)
