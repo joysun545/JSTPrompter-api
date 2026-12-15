@@ -6,6 +6,19 @@
 
 任何知道网址的人都能调用识别服务和上传视频，可能消耗服务器资源。每个浏览器通过本站的随机 Cookie 访问各自的台词、录像和运行记录。有效期为一年，使用同一浏览器配置的人共享素材。清除 Cookie、结束无痕会话、切换浏览器或设备都可能失去访问权，素材仍在服务器上，请及时保存备份。
 
+## M1.2 手机 Web 跟读候选版
+
+启动跟读时按工作台的手机布局决定是否开启本轮优化。旧客户端、桌面布局与缺少原稿映射的请求沿用原有跟读路径。P7 分行文件保持不变。服务端 API 仍为 0.4.3.10，导出 JSON 中的 `display.revision` 为 `M1.2`。
+
+- P0 在局部跟读停住后，用多次新识别结果在原稿中确认唯一位置。回读使用单独的进度版本。尚无证据的文字在 `unconfirmed_spans` 中按原稿 Unicode 字符区间记录，左端包含、右端不包含。保留数字遮罩。
+- P1 仅对手机跟读支路的弱语音按包调节增益，上限 3 倍。原录音轨和识别分包长度不变。`speechTransport.audioCapture` 中的 `receivedSamples`、`acceptedSamples`、`emptyFrames` 和 `skippedFrames` 用于区分采集与传输。未收到确认不一定代表服务端丢包。
+- P2 仅对完整短语使用定向近音匹配。中英文混读时，后面中文已确认也不会自动补齐未确认的英文品牌。术语表在 `speech/mobile_terms.py`。
+- P3 可信短行允许提前追一行。数量、序数和未确认数字继续由原策略处理。跟读回退和前进都逐行滚动。手动选行可直接定位，普通及全屏模式仍保留贴顶两行。
+
+在 `server.latest_speech.inference_events` 中，原跟读器输入见 `follow_input`，手机实际显示进度见 `mobile_follow.progress`，行号见 `presentation.visible_index`，从 0 起算。手机逻辑在 `capture.compactRows` 为真且 `capture.followRevision` 为 12 的会话中使用。查看 `mobile_follow.reason` 可区分连续跟读、回读、术语确认和短行追赶。不要将识别最远位置当作实际阅读位置。
+
+使用 `python3 -B -m unittest discover -s tests` 和 `node tests/web_phone_rows.mjs`、`node tests/web_phone_pcm.mjs`、`node tests/web_numeric_paint.mjs`、`node tests/web_export.mjs` 做本地回归。M1.2 的安装和指定回退命令见同包 README.txt。下方保留历史版本说明。
+
 ## M1.1 手机 Web 逐行翻动修正
 
 工作台的台词贴齐提词框上沿，原生和页内全屏贴齐可用屏幕上沿。全屏状态和计时移到底部。开头第 1、2 行同时显示，读到第 2 行只切换高亮，进入第 3 行开始每次只移动一行。正常阅读时，提示线上方为上一行和当前行，下方连续显示后文。手动选行、换稿和回到开头仍可直接定位。

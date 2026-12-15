@@ -467,7 +467,11 @@ export class Prompter {
       const skipped = progress?.unconfirmed_numbers?.filter(item => item.line_index === row);
       for (let i = 0; i < line.children.length; i++) {
         const character = line.children[i];
-        character.classList.toggle('is-read',i < count && !skipped?.some(item => i >= item.start && i < item.end));
+        const gap = progress?.unconfirmed_spans?.some(([a,b]) => {
+          const raw = this.rawStarts[row] + i;
+          return raw >= a && raw < b;
+        });
+        character.classList.toggle('is-read',i < count && !gap && !skipped?.some(item => i >= item.start && i < item.end));
         // Read evidence has one color. No unspoken character is highlighted.
       }
     }

@@ -1,4 +1,4 @@
-// A deterministic DOM and clock for the actual M1.1 phone renderer.
+// A deterministic DOM and clock for the actual M1.2 phone renderer.
 // The tests check row identities and styles, not browser pixel rasterization.
 import assert from 'node:assert/strict';
 import {Prompter} from '../web/prompter-presentation.js';
@@ -121,6 +121,17 @@ p.setOptions({fontSize:64,mirror:true,guide:false,lineHeight:2.4});inspect(10);
 assert.ok(p.marker.hidden);
 assert.ok(snapshot().fontSize<p.options.fontSize);
 assert.equal(p.lines,lines);
+// A confirmed re-read from an earlier row traverses each previous row.
+// super.seek(target,true,true) is used after validation in followPresentation.
+tick(200);
+const rewindStart=emitted.length;
+p.seek(3,true,true);inspect(9);
+for (let i=8;i>=3;i--){tick(65);inspect(i);}
+assert.deepEqual(emitted.slice(rewindStart),[3]);
+assert.equal(p.seekRevision,revision);
+tick(200);
+p.follow(10);tick(650);inspect(10);
+console.log('PASS single-row reverse slides, no intermediate seek or change echo');
 p.follow(15);inspect(11);height=360;p.refreshLayout();inspect(12);
 p.seek(30);inspect(30);tick(1000);inspect(30);
 p.setPlaying(false);p.releaseLayout(lease);

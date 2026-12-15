@@ -93,9 +93,9 @@ class ServerTests(unittest.TestCase):
                      "/%2e%2e%2fprivate.js", "/data/studio.sqlite3", "/api/overlay"):
             self.request(path, status=404)
 
-    def test_m11_entry_and_assets(self):
+    def test_m12_entry_and_assets(self):
         page = self.request("/").decode()
-        self.assertIn('data-ui-revision="M1.1"', page)
+        self.assertIn('data-ui-revision="M1.2"', page)
         self.assertIn('viewport-fit=cover', page)
         self.assertIn('href="/mobile.css"', page)
         for name in ("exportDiagnostics", "record", "preview", "prompt", "play",
@@ -263,6 +263,33 @@ class ServerTests(unittest.TestCase):
             with self.assertRaises(http.client.RemoteDisconnected):
                 self.request(path)
         self.assertIsNone(self.request(path)["latest_speech"])
+
+    def test_mobile_stream_retry_and_export_keep_actual_projection(self):
+        words = iter(['开始', '测试', '语音', '规', '划分', '进'])
+        class Model:
+            def generate(self, *, is_final, **kwargs):
+                return [{'text': '' if is_final else next(words)}]
+        self.server.funasr.model_factory = lambda **kwargs: Model()
+        rows = ['开始测试语音，', '规划分镜，', '制作视频。']
+        capture = {'numericPaintVersion':1, 'followRevision':12, 'compactRows':True}
+        sid = self.request('/api/speech/start', 'POST', dict(lines=rows,
+                           alignmentLines=rows, capture=capture), status=201)['id']
+        path = '/api/speech/'+sid
+        pcm = (1450).to_bytes(2, 'little') * 3200
+        for seq in range(18):
+            packet = self.request(path+'/audio?seq='+str(seq), 'POST', pcm)
+        self.assertEqual(packet, self.request(path+'/audio?seq=17', 'POST', pcm))
+        self.assertIn('m12', packet['follow_recovery'])
+        self.assertEqual(packet['reading_progress']['cursor'], 10)
+        final = self.request(path+'/stop', 'POST')
+        self.assertFalse(final['switched'])
+        log = self.request('/api/diagnostics/latest')['latest_speech']
+        self.assertEqual(log['capture'], capture)
+        self.assertEqual(log['transcript'], '开始测试语音规划分进')
+        last = [e for e in log['inference_events'] if e['kind']=='window'][-1]
+        self.assertEqual(last['mobile_follow']['progress'], packet['reading_progress'])
+        self.assertEqual(last['presentation'], packet['presentation'])
+        self.assertEqual(log['audio_samples'], 18*3200)
 
     def test_streaming_and_export_no_local_paths(self):
         class Model:

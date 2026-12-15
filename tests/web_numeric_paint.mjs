@@ -170,3 +170,24 @@ for(const test of [startAdvertisesSupport,ordinaryTextContinuesThroughReflowAndS
   await test();
   console.log('PASS',test.name);
 }
+
+// M1.2 recovery may skip a raw manuscript span without inferring the words.
+{
+  const {send,read,p}=setup();
+  const source=Array.from(lines.join(''));
+  const spans=[[2,5]];
+  const first={...point(1,3,8),unconfirmed_spans:spans};
+  send(first);
+  const saved=read();
+  assert.equal(saved,source.slice(0,2).join('')+source.slice(5,Array.from(lines[0]).length+3).join(''));
+  for(const bad of [null,[],[[2,2]],[[2,4]],[[2,5],[4,6]],[[2,5],[7,900]]]) {
+    send({...point(1,6,11),unconfirmed_spans:bad});
+    assert.equal(read(),saved);
+  }
+  send({...point(1,6,11),unconfirmed_spans:spans});
+  assert.ok(read().length>saved.length);
+  assert.equal(p.seekRevision,0);
+  send({...point(0,2,2,undefined,'session:0:1'),reset:true});
+  assert.equal(read(),source.slice(0,2).join(''));
+  p.dispose();
+}

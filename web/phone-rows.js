@@ -40,8 +40,8 @@ export class PhoneRows {
     const fontSize = Math.min(size, pitch / leading);
     const reflow = this.lines !== p.lines || this.pitch !== pitch || this.height !== height;
     const delta = p.index - this.target;
-    const turn = pending || (!reflow && smooth &&
-      (Math.abs(delta) === 1 || (follow && delta > 0)));
+    const turn = pending || (this.lines === p.lines && smooth &&
+      (Math.abs(delta) === 1 || (follow && delta !== 0)));
     if (!turn) {
       this.cue = p.index;
       this.nextAt = 0;

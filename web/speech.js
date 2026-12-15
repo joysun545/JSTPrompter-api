@@ -27,7 +27,8 @@ class SpeechTransport {
 
   diagnostics() {
     return {instance:this.instance,instanceChanges:this.instanceChanges.slice(),
-      lastAudio:this.lastAudio,events:this.events.slice()};
+      lastAudio:this.lastAudio,events:this.events.slice(),
+      ...(this.audioCapture ? {audioCapture:{...this.audioCapture}} : {})};
   }
 
   async request(stage,url,options={},seq=null,attempt=1) {
@@ -158,10 +159,12 @@ export class SpeechFollower {
       await context.audioWorklet.addModule(new URL("./speech-worklet.js",import.meta.url));
       if (generation!==this.generation) return;
       if (context.sampleRate!==16000) throw new Error("浏览器无法创建16kHz语音通道，请使用Edge或Chrome。");
+      const compact=globalThis.document?.body?.classList?.contains?.("phone")===true;
       const started=await this.transport.request("start","/api/speech/start", {
         headers: {"Content-Type":"application/json"},signal:session.abort.signal,
         body: JSON.stringify({lines,startIndex,...(Array.isArray(alignmentLines)?{alignmentLines}:{}),capture:{
-          numericPaintVersion:1,
+          numericPaintVersion:1, followRevision:12,
+          compactRows:compact,
           contextSampleRate:context.sampleRate,trackLabel:track.label || "",
           trackSettings:Object.fromEntries(Object.entries(track.getSettings?.() || {}).filter(
             ([key])=>["sampleRate","channelCount","echoCancellation","noiseSuppression","autoGainControl"].includes(key)))
@@ -174,15 +177,37 @@ export class SpeechFollower {
       }
       session.source=context.createMediaStreamSource(new MediaStream([track]));
       session.node=new AudioWorkletNode(context,"joysun-pcm",{
-        numberOfInputs:1,numberOfOutputs:1,channelCountMode:"explicit",channelCount:1
+        numberOfInputs:1,numberOfOutputs:1,channelCountMode:"explicit",channelCount:1,
+        processorOptions:{compact}
       });
+      // Local, bounded counters only. Neither samples nor device labels go in this trace.
+      const capture=this.transport.audioCapture=session.audioCapture={
+        adaptive:compact,rate:context.sampleRate,receivedSamples:0,acceptedSamples:0,
+        maxPendingSamples:0,flushed:false
+      };
+      const startedAt=performance.now(), contextStart=context.currentTime;
       session.node.port.onmessage=({data})=>{
         if(this.session!==session || session.abort.signal.aborted)return;
-        if(data?.type==="flushed") {
-          session.flushResolve?.();
+        if(data?.type==="flushed" || data?.type==="levels") {
+          for(const key of ["samples","packets","emptyBlocks","emptyFrames","skippedFrames",
+            "inputPeak","outputPeak","clippedSamples","boostedPackets","maxGain","lastGain"]) {
+            const value=data.stats?.[key];
+            if(Number.isFinite(value) && value>=0)capture[key]=value;
+          }
+          capture.wallMs=Math.round(performance.now()-startedAt);
+          if(Number.isFinite(contextStart) && Number.isFinite(context.currentTime))
+            capture.contextMs=Math.round((context.currentTime-contextStart)*1000);
+          capture.receivedMs=capture.receivedSamples/16;
+          if(data.type==="flushed"){
+            capture.flushed=true;
+            session.flushResolve?.();
+          }
           return;
         }
         if(!(data instanceof ArrayBuffer) || !data.byteLength)return;
+        capture.receivedSamples+=data.byteLength/2;
+        capture.maxPendingSamples=Math.max(capture.maxPendingSamples,
+          capture.receivedSamples-capture.acceptedSamples);
         session.queue.push({type:"audio",body:data});
         if(session.queue.filter(item=>item.type==="audio").length>MAX_QUEUE_PACKETS)
           void this.fail(session,"FunASR处理速度低于录音速度，跟读已停止。");
@@ -269,6 +294,23 @@ export class SpeechFollower {
       raw_char_count:value.raw_char_count,raw_line_length:value.raw_line_length,
       advanced:value.advanced,fresh:value.fresh,reset:value.reset,source:value.source};
     if(numbers.length)progress.unconfirmed_numbers=numbers;
+    // Absolute Unicode offsets survive line reflow. Missing evidence must
+    // stay unpainted for the rest of the same reading pass.
+    const old=previous?.value.epoch===value.epoch ? previous.value.unconfirmed_spans || [] : [];
+    const spans=value.unconfirmed_spans===undefined ? [] : value.unconfirmed_spans;
+    if(!Array.isArray(spans) || spans.length<old.length || spans.length>16)return null;
+    if(spans.length) {
+      const limit=session.lines.slice(0,line).reduce((a,b)=>a+Array.from(b).length,0)+value.raw_char_count;
+      let last=0;
+      for(const [i,range] of spans.entries()) {
+        if(!Array.isArray(range) || range.length!==2 || !range.every(Number.isSafeInteger) ||
+           range[0]<last || range[1]<=range[0] || range[1]>limit ||
+           (i<old.length && (range[0]!==old[i][0] || range[1]!==old[i][1])) ||
+           (i>=old.length && (!value.advanced || !value.fresh)))return null;
+        last=range[1];
+      }
+      progress.unconfirmed_spans=Object.freeze(spans.map(pair=>Object.freeze([...pair])));
+    }
     session.readingProgress={seek,rebase,value:progress};
     return {...progress};
   }
@@ -300,6 +342,7 @@ export class SpeechFollower {
           // The server replays an already accepted sequence without inference.
           result=await this.transport.request("audio",url,options,session.seq,2);
         }
+        if(session.audioCapture) session.audioCapture.acceptedSamples+=item.body.byteLength/2;
         session.seq++;
       }
       this.deliver(session,result);
@@ -368,6 +411,11 @@ export class SpeechFollower {
         session.abort.abort();
         session.flushResolve?.();
         session.flushResolve=null;
+        if(session.audioCapture){
+          const a=session.audioCapture;
+          // May include a lost acknowledgement. This is not a server-side drop count.
+          a.unconfirmedSamples=a.receivedSamples-a.acceptedSamples;
+        }
         session.queue.length=0;
         if(session.node)session.node.port.onmessage=null;
         session.source?.disconnect();
