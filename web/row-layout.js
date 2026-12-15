@@ -35,6 +35,41 @@ function graphemes(text) {
 
 const foldedDigit = char => !!char && /^[0-9]$/u.test(char.normalize('NFKC'));
 
+// P6 masks belong to one display layout and use Unicode code points, not
+// JavaScript string offsets. Never drop an older gap during the same read.
+export function validateUnconfirmedNumbers(lines, frame, previous) {
+  const prior = previous?.epoch === frame.epoch ? previous : null;
+  const known = prior?.unconfirmed_numbers || [];
+  if (!Object.hasOwn(frame,'unconfirmed_numbers')) return known.length ? null : [];
+  const ranges = frame.unconfirmed_numbers;
+  if (!Array.isArray(ranges) || ranges.length > 32 || ranges.length < known.length) return null;
+  if (ranges.length > known.length && (frame.source !== 'committed' ||
+      !frame.advanced || !frame.fresh || frame.reset)) return null;
+  const result = [];
+  for (const item of ranges) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const {line_index:row,start,end} = item;
+    if (!Number.isInteger(row) || row < 0 || row >= lines.length || row > frame.line_index ||
+        !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 ||
+        end <= start || end-start > 9 || (row === frame.line_index && end > frame.raw_char_count))
+      return null;
+    const priorItem = known[result.length], last = result.at(-1);
+    if (priorItem) {
+      if (priorItem.line_index !== row || priorItem.start !== start || priorItem.end !== end) return null;
+    } else if (prior && (row < prior.line_index ||
+                         (row === prior.line_index && start < prior.raw_char_count))) return null;
+    if (last && (row < last.line_index || (row === last.line_index && start < last.end))) return null;
+    const chars = Array.from(lines[row]);
+    const left = chars[start-1]?.normalize('NFKC') || '', right = chars[end]?.normalize('NFKC') || '';
+    if (end > chars.length || !/^(?:0|[1-9][0-9]{0,8})$/u.test(chars.slice(start,end).join('')) ||
+        /[a-z0-9_−负-]/iu.test(left) || /[a-z0-9_]/iu.test(right) ||
+        (/[.,点]/u.test(left) && foldedDigit(chars[start-2])) ||
+        (/[.,点]/u.test(right) && foldedDigit(chars[end+1]))) return null;
+    result.push(Object.freeze({line_index:row,start,end}));
+  }
+  return Object.freeze(result);
+}
+
 function thousandsMarks(chars) {
   // This one-character folded view keeps source codepoint offsets intact and
   // avoids rescanning a long grouped number for every comma it contains.

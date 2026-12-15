@@ -1,3 +1,5 @@
+import {validateUnconfirmedNumbers} from './row-layout.js';
+
 const operations = {
   health:"连接工作台", diagnostics:"获取运行记录", status:"查询语音状态",
   prepare:"准备语音模型", start:"启动跟读", audio:"发送跟读音频", seek:"定位跟读行", stop:"结束跟读"
@@ -159,6 +161,7 @@ export class SpeechFollower {
       const started=await this.transport.request("start","/api/speech/start", {
         headers: {"Content-Type":"application/json"},signal:session.abort.signal,
         body: JSON.stringify({lines,startIndex,...(Array.isArray(alignmentLines)?{alignmentLines}:{}),capture:{
+          numericPaintVersion:1,
           contextSampleRate:context.sampleRate,trackLabel:track.label || "",
           trackSettings:Object.fromEntries(Object.entries(track.getSettings?.() || {}).filter(
             ([key])=>["sampleRate","channelCount","echoCancellation","noiseSuppression","autoGainControl"].includes(key)))
@@ -218,13 +221,13 @@ export class SpeechFollower {
       }
     }
     if(result.reading_progress !== undefined) {
-      const progress=this.validReadingProgress(session,result.reading_progress);
+      const progress=this.validReadingProgress(session,result.reading_progress,result);
       if(progress) this.onProgress(progress);
     } else if(Number.isFinite(result.recognition_progress))
       this.onProgress(result.recognition_line_index,result.recognition_progress);
   }
 
-  validReadingProgress(session, value) {
+  validReadingProgress(session, value, packet) {
     if(!value || typeof value!=="object" || typeof value.epoch!=="string") return null;
     const prefix=String(session.id)+":";
     if(!value.epoch.startsWith(prefix)) return null;
@@ -252,9 +255,20 @@ export class SpeechFollower {
         if(advances && (value.source==="hold" || !value.fresh || !value.advanced)) return null;
       } else if(!value.reset) return null;
     }
+    const numbers=validateUnconfirmedNumbers(session.lines,value,previous?.value);
+    if(!numbers)return null;
+    if(numbers.length && packet) {
+      // Never mix a position from one packet with exceptions from another.
+      const frame=packet.presentation;
+      if(!frame || frame.session_id!==session.id || frame.epoch!==value.epoch ||
+         frame.cursor!==value.cursor || frame.layout_key!==JSON.stringify(session.lines) ||
+         !Number.isSafeInteger(packet.seq) || packet.seq<0 || frame.seq!==packet.seq ||
+         packet.seq!==session.seq-1)return null;
+    }
     const progress={epoch:value.epoch,cursor:value.cursor,line_index:line,
       raw_char_count:value.raw_char_count,raw_line_length:value.raw_line_length,
       advanced:value.advanced,fresh:value.fresh,reset:value.reset,source:value.source};
+    if(numbers.length)progress.unconfirmed_numbers=numbers;
     session.readingProgress={seek,rebase,value:progress};
     return {...progress};
   }

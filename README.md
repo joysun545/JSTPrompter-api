@@ -111,6 +111,15 @@ P4 的直接回退基线为 P3 `8db4224a2efb958bf897d500786de8e25848743f`。
 - 请求 `/api/speech/status` 检查 `tailPaintEnabled`。如需只停用 P5，保留 `/etc/jstp/options.env` 的其他设置，将 `JOYSUN_TAIL_PAINT=0` 单独写一行。保存录制后，在空闲时运行 `systemctl restart jstp` 并强制刷新。删除该项并重启可恢复默认行为。停用父级展示功能也会停用 P5。
 - 只回到 P4 可检出 `273c8be428a3b61995472c5ba1aaf07f208489ae` 后按下节重新安装。若从 P3 一次升级到 P5，部署脚本的上一次发布就是 P3。
 
+## P6 数字存疑时继续为已确认的后文变绿
+
+当原稿中的一个整数与识别值冲突，逐字变绿可能卡在数值前，提示行却已继续前进。P6 让有充分识别证据的后文恢复变绿，存疑的数字保留原色。它只改变发给页面的颜色信息，保留原始转写、对齐结果、读稿进度、提示行和分行逻辑。
+
+- 原进度因一处数字冲突停住时，须有控制器信任的新进度、连续精确匹配的后文和至少两个有声识别窗口。恢复所用的新证据至少六字，且在全文中唯一。低音量、停顿保护、停止或空窗口本身不授权变绿。若不同的数值使匹配路径从量词重新开始，原进度已前进，前四字和至少五字后文能确认同一个位置时，只让数字保留原色。
+- 适用于同一显示行内、后接常用量词的独立阿拉伯整数，最多九位。型号、带符号的数、小数、成组分隔的数、同一待确认区间内的多组数字和缺少识别值的情况沿用原规则。此功能不校对读音或自动修改数字。每轮最多保留 32 处存疑位置，正常进度追上、停止、重绘时仍保留。重新开始、手动定位或回读重置时清空。
+- 新页面在启动请求中提供 `capture.numericPaintVersion=1` 和 `alignmentLines`。旧客户端继续沿用原逻辑。`/api/speech/status` 中的 `numericPaintEnabled` 表示服务端开关。导出文件中 `server.latest_speech.follow_recovery.numeric_paint` 的 `applied_count` 是应用修正的窗口数，`unconfirmed_count` 是当前存疑数字的组数，`failure` 记录异常类型。每帧的 `reading_progress.unconfirmed_numbers` 使用从零开始的行号和行内字符范围，按 Unicode 码点计数，包含起点、不含终点。
+- 单独关闭 P6 时，在 `/etc/jstp/options.env` 中设置 `JOYSUN_NUMERIC_PAINT=0`，保留其他设置。保存录像后在空闲时执行 `systemctl restart jstp` 并强制刷新。删除该项并重启可恢复默认行为。关闭父级展示功能也会关闭 P6。P5 基线为 `1d753d8918616ff1c6dbebb56647897af10c12fb`。
+
 ## 更新与回退
 
 更新前先保存全部录像，备份 `/var/lib/jstp/data`。备份 SQLite 数据库和媒体时应暂停写入，保留整个目录。获取新提交后检出已审核的版本，再重复安装。发布脚本要求检出目录无未提交文件。依赖按版本单独安装，服务只指向当前版本。
@@ -154,4 +163,5 @@ node tests/web_workflow.mjs
 node tests/web_transport.mjs
 node tests/web_export.mjs
 node tests/web_word_layout.mjs
+node tests/web_numeric_paint.mjs
 ```

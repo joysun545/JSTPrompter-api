@@ -248,7 +248,7 @@ export class SpeechFollower extends FrozenSpeechFollower {
     if (options.final || session.stopping || session.seekPending) return;
     const previous = session.readingProgress;
     const progress = result.reading_progress !== undefined
-      ? this.validReadingProgress(session, result.reading_progress) : null;
+      ? this.validReadingProgress(session, result.reading_progress, result) : null;
     let frame = null;
     try { frame = this.presentationFrame(session, result, progress, previous); }
     catch { /* An optional malformed presentation cannot bypass old filters. */ }

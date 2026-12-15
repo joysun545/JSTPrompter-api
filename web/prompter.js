@@ -1,4 +1,4 @@
-import {displayLetters, layoutDisplayRows} from './row-layout.js';
+import {displayLetters, layoutDisplayRows, validateUnconfirmedNumbers} from './row-layout.js';
 // The reading cursor belongs to the browser. Every display uses the same cue index.
 const DEFAULTS = {
   mode: 'auto', fontSize: 32, opacity: 58, lineHeight: 1.55, speed: 230,
@@ -318,6 +318,15 @@ export class Prompter {
           this.readingProgress = {...reading, line_index:row,
             raw_char_count:clamp(readRaw-this.rawStarts[row],0,Array.from(this.lines[row]).length),
             raw_line_length:Array.from(this.lines[row]).length};
+          // Releasing a recording lock may reflow an already stopped script.
+          // Remap the immutable gaps with the same raw anchor as the color.
+          if (reading.unconfirmed_numbers) {
+            this.readingProgress.unconfirmed_numbers = Object.freeze(reading.unconfirmed_numbers.map(item => {
+              const raw = oldStarts[item.line_index] + item.start;
+              const line_index = this.rowAtRaw(raw), start = raw-this.rawStarts[line_index];
+              return Object.freeze({line_index,start,end:start+item.end-item.start});
+            }));
+          }
         }
         this.layoutRevision++;
       }
@@ -431,9 +440,13 @@ export class Prompter {
       const advances = cursor > old.cursor || line !== old.line_index || count !== old.raw_char_count;
       if (advances && (source === 'hold' || !progress.fresh || !progress.advanced)) return false;
     } else if (old && progress.reset !== true) return false;
+    const numbers = validateUnconfirmedNumbers(this.lines,progress,old);
+    if (!numbers) return false;
     const changed = !old || old.epoch !== epoch || old.cursor !== cursor ||
       old.line_index !== line || old.raw_char_count !== count;
     this.readingProgress = {...progress};
+    if (numbers.length) this.readingProgress.unconfirmed_numbers = numbers;
+    else delete this.readingProgress.unconfirmed_numbers;
     if (changed) this.paintReading();
     // Character feedback never changes the cue, emits an onChange/seek, or
     // moves the guide. Only the controller's onMatch authorizes a cue turn.
@@ -446,9 +459,10 @@ export class Prompter {
       const row = line.cueIndex;
       const count = progress ? (row < progress.line_index ? line.children.length :
         row === progress.line_index ? progress.raw_char_count : 0) : 0;
+      const skipped = progress?.unconfirmed_numbers?.filter(item => item.line_index === row);
       for (let i = 0; i < line.children.length; i++) {
         const character = line.children[i];
-        character.classList.toggle('is-read',i < count);
+        character.classList.toggle('is-read',i < count && !skipped?.some(item => i >= item.start && i < item.end));
         // Read evidence has one color. No unspoken character is highlighted.
       }
     }

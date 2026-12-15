@@ -61,6 +61,7 @@ def make_service(diagnostics_dir=None):
         complete_row_active=enabled("JOYSUN_COMPLETE_ROW"),
         lexical_paint_active=enabled("JOYSUN_LEXICAL_PAINT"),
         tail_paint_active=enabled("JOYSUN_TAIL_PAINT"),
+        numeric_paint_active=enabled("JOYSUN_NUMERIC_PAINT"),
     )
 
 
