@@ -1,4 +1,4 @@
-"""P6 integration against the real matcher, service and cue controller."""
+"""P6/P7 integration against the real matcher, service and cue controller."""
 import os
 from types import SimpleNamespace
 import unittest
@@ -19,9 +19,11 @@ REST = ['请按', '时间', '领取物资', '务必', '登记', '入库', '清�
 
 
 class Reading:
-    def __init__(self, case, *, prefix='剩余', repeat=False, protocol=1, **options):
+    def __init__(self, case, *, prefix='剩余', repeat=False, protocol=1, middle=None, **options):
         rows = ['今天清点库存，', '仓库堆放整齐，', prefix+'80箱正在运输', '前往北方工厂，',
                 '请按时间领取物资，', '务必登记入库清单。', '取走剩下备品，', '最后记得关门。']
+        if middle:
+            rows[2:4] = middle
         if repeat:
             rows.extend(['箱正在运输', '前往北方工厂，'])
         self.model = Mock()
@@ -193,3 +195,67 @@ class NumericPaintTests(unittest.TestCase):
         for raw in ('价格1,000', '楼层-20', '幅度+20', '型号20', '余下二点零', '余下2.0', '余下020'):
             self.assertIsNone(_heard_integer(raw), raw)
         self.assertEqual(_heard_integer('余下二十'), '20')
+
+
+class QuantityRecoveryTests(unittest.TestCase):
+    def test_split_count_before_ordinal_does_not_swallow_later_counts(self):
+        middle = ['剩余80箱，', '第二个仓库', '还有一批库存。']
+        for start, expected in [('剩余二', MASK), ('剩余八', None)]:
+            on, off = (Reading(self, middle=middle, numeric_recovery_active=flag) for flag in (True, False))
+            for r in (on, off):
+                p = r.read([start, '十箱', '第二', '个仓库', '还有', '一批', '库存'])
+                if r is on:
+                    self.assertEqual(p['reading_progress']['cursor'], 28)
+                    self.assertEqual(p['reading_progress'].get('unconfirmed_numbers'), expected)
+                self.assertIsNone(r.session.numeric_paint.failure)
+            self.assertEqual(on.controls(), off.controls())
+            self.assertNotIn('unconfirmed_numbers', off.packets[-1]['reading_progress'])
+
+    def test_disputes_are_assigned_to_their_actual_positions(self):
+        other = dict(line_index=3, start=2, end=4)
+        for first, second, masks in [('二十', '二十', MASK+[other]), ('二十', '六十', MASK),
+                                     ('二十', '八十', MASK+[other]), ('十六', '二十', MASK+[other])]:
+            r = Reading(self, middle=['剩余80箱，', '另有60件', '正在运输前往', '北方工厂。'])
+            p = r.read(['剩余', first, '箱另有', second, '件正', '在运输', '前往', '北方', '工厂'])
+            self.assertEqual(p['reading_progress']['cursor'], 32)
+            self.assertEqual(p['reading_progress']['unconfirmed_numbers'], masks)
+            p = r.read(REST[:7])
+            self.assertEqual(p['reading_progress']['cursor'], 48)
+            self.assertEqual(r.service.stop(r.sid)['reading_progress']['unconfirmed_numbers'], masks)
+            self.assertIsNone(r.session.numeric_paint.failure)
+
+    def test_native_run_only_withholds_known_mismatches(self):
+        other = dict(line_index=3, start=2, end=4)
+        for first, middle, second, masks in [
+                ('八十', '箱另有', '十八', [other]),
+                ('十六', '箱另有', '六十', MASK),
+                ('二十', '箱另有', '十八', MASK+[other]),
+                ('负十六', '箱另有', '十八', []),
+                ('十六', '箱有', '十八', []),
+                ('十六', '套另有', '十八', [])]:
+            with self.subTest(first=first, middle=middle, second=second):
+                r = Reading(self, middle=['剩余80箱，', '另有60件', '正在运输前往', '北方工厂。'])
+                p = r.read(['剩余', first, middle, second, '件正', '在运输', '前往', '北方', '工厂'])
+                self.assertEqual(p['reading_progress'].get('unconfirmed_numbers', []), masks)
+                if masks:
+                    self.assertFalse(r.session.numeric_paint.last['projected'])
+                self.assertIsNone(r.session.numeric_paint.failure)
+
+    def test_preceding_insertion_requires_anchor_and_no_change_in_polarity(self):
+        for phrase, applies in [('剩余剩', True), ('剩余不', False), ('剩余严禁', False), ('余剩', False)]:
+            for flag in (True, False):
+                r = Reading(self, numeric_recovery_active=flag)
+                p = r.read([phrase, '二十']+TAIL)
+                self.assertEqual(p['reading_progress'].get('unconfirmed_numbers'),
+                                 MASK if flag and applies else None, (phrase, flag))
+                self.assertIsNone(r.session.numeric_paint.failure)
+
+    def test_wrong_units_missing_words_and_unconfirmed_following_number(self):
+        for delta in ('箱另有', '包另有', '箱有'):
+            r = Reading(self, middle=['剩余80箱，', '另有60件', '正在运输前往', '北方工厂。'])
+            p = r.read(['剩余', '二十', delta, '六'])
+            self.assertNotIn('unconfirmed_numbers', p['reading_progress'])
+            if delta != '箱另有':
+                p = r.read(['十件', '正在', '运输', '前往'])
+                self.assertEqual(r.session.numeric_paint.count, 0)
+            self.assertIsNone(r.session.numeric_paint.failure)

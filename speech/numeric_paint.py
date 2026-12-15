@@ -1,4 +1,4 @@
-"""P6: resume colour past a disputed integer without confirming the integer.
+"""P6/P7: resume colour past a disputed integer without confirming the integer.
 
 Only the outgoing paint frame is projected. The matcher and its original
 numeric conflict, cue decisions and previous paint mechanisms remain intact.
@@ -69,12 +69,20 @@ def _connected_integer(path, q, t, heard, expected):
     return False
 
 
-def _prefix_supported(m, held, left, q0):
+def _prefix_supported(m, held, left, q0, extended=False):
     """Do not jump over words omitted immediately before the quantity."""
     before = m.transcript[max(m._evidence_floor, q0-9):q0]
     prefix = m.script[held:left]
     if before.endswith(prefix):
         return True
+    # The recognizer can repeat a syllable just before a count or hear
+    # the first spoken digit as an extra Han character. Never drop a
+    # missing target word, negation or qualifier to obtain this anchor.
+    if extended and left >= 4 and left-held <= 4 and len(before) >= 5:
+        anchor = m.script[left-4:left]
+        if (before[-5:-1] == anchor and _ordinary(anchor+before[-1])
+                and before[-1] not in '不无非未勿禁莫没负正点第约近几多少超仅才共'):
+            return True
     # A noisy final syllable may be followed by a repetition of the
     # preceding character. Require the entire anchored lead-in, including
     # two characters already read. A deletion is never enough.
@@ -103,7 +111,7 @@ def _heard_integer(prefix):
     return value if _INTEGER.fullmatch(value) else None
 
 
-def _exact_tail(view, held, span, end, conflict, windows, minimum):
+def _exact_tail(view, held, span, end, conflict, windows, minimum, extended=False):
     """Require exact mappings after the number and independent voiced sources."""
     m, layout = view.inner, view.layout
     left, start, expected, _ = span
@@ -118,7 +126,7 @@ def _exact_tail(view, held, span, end, conflict, windows, minimum):
     if not heard or heard == expected or not m.transcript.endswith(heard+tail):
         return False
     q0 = q-len(heard)
-    if q0 < m._evidence_floor or not _prefix_supported(m, held, left, q0):
+    if q0 < m._evidence_floor or not _prefix_supported(m, held, left, q0, extended):
         return False
     path = m._path
     boundary = len(path)-len(tail)
@@ -131,8 +139,21 @@ def _exact_tail(view, held, span, end, conflict, windows, minimum):
         # With no matching digit, a new path can start at the counter.
         # Only withhold the count on an already advancing native frame.
         anchor = m.script[max(0, left-4):left]
-        if (boundary != 0 or left != held or len(anchor) != 4 or not _ordinary(anchor)
-                or q0-4 < m._evidence_floor or m.transcript[q0-4:q0] != anchor):
+        if extended and len(anchor) == 4 and anchor[0].isdigit() and _ordinary(anchor[1:]):
+            # A preceding confirmed count may touch a short connector.
+            # Compare the *whole* previous count, never just its last digit.
+            earlier = next((g for g in layout.numeric_groups if g[1] == left-3), None)
+            prefix = m.raw_transcript[:-len(tail)]
+            tokens = list(_NUMERIC_TOKEN.finditer(prefix, max(0, len(prefix)-48)))
+            if (not earlier or not tokens or not _INTEGER.fullmatch(earlier[4])
+                    or earlier[4] != _heard_integer(prefix[:tokens[-1].start()-3])
+                    or not prefix[:tokens[-1].start()].endswith(anchor[1:])):
+                return False
+            anchor = earlier[4] + anchor[1:]
+        elif not _ordinary(anchor):
+            return False
+        if (boundary != 0 or left != held or len(anchor) < 4
+                or q0-len(anchor) < m._evidence_floor or m.transcript[q0-len(anchor):q0] != anchor):
             return False
     if any(op != (q+i, q+i+1, start+i, start+i+1, True)
            for i, op in enumerate(path[boundary:])):
@@ -160,11 +181,167 @@ def _exact_tail(view, held, span, end, conflict, windows, minimum):
             and owners[remaining:] == expected_owners)
 
 
+def _count_run(view, base, end, conflicts, windows, trailing=False):
+    """Prove a split count or several counts by position, not value alone.
+
+    A projection requires path support for every word and correct numeral.
+    On a native advance, a literal voiced run may only withhold colour.
+    Only a whole, disputed, standalone count can be left unpainted.
+    """
+    m, layout = view.inner, view.layout
+    held = base['cursor']
+    groups = [g for g in layout.numeric_groups if g[0] < end and g[1] > held]
+    if not groups or len(groups) > 6 or len(windows) < 2:
+        return None
+    # A native commit already authorized its cursor. In this case we can
+    # only withhold a disputed value, using the same five-character suffix
+    # as P6. Projecting any new green still needs six.
+    minimum = 6 if conflicts else 5
+    first, right, offset = groups[0][:3]
+    if len(groups) == 1 and held <= first and (conflicts or held == first):
+        return None  # P6 already checks this case, including evidence after a quiet window.
+    if (not -6 <= held-first < right-first or end-right < minimum
+            or end-first > view.suffix_window or end < groups[-1][1]
+            or layout.raw_starts[base['line_index']]+base['raw_char_count'] > offset):
+        return None
+    path = m._path
+    if trailing:
+        # One extra ordinary character in a local recovery may be the
+        # start of the next clause. It cannot supply the proof itself.
+        q = len(m.transcript)
+        if (not path or path[-1] != (q-1, q, end, end, False)
+                or len(windows[-1][1]) < 2 or not _ordinary(m.raw_transcript[-1:])):
+            return None
+        path = path[:-1]
+    raw = ''.join(layout.display_lines)
+    voiced = ''.join(d for _, d in windows)
+    if not m.raw_transcript.endswith(voiced):
+        return None
+    # A split number may have rewritten the normalized buffer. Use the
+    # original spelling for identity only. Authorization still comes
+    # exclusively from fresh voiced text in this evidence epoch.
+    heard = m.raw_transcript[-128:]
+    if trailing:
+        heard = heard[:-1]
+        voiced = voiced[:-1]
+    tokens = list(_NUMERIC_TOKEN.finditer(heard))[-len(groups):]
+    if len(tokens) != len(groups):
+        return None
+    start = tokens[0].start()
+    if (len(heard)-start <= len(windows[-1][1])-int(trailing)
+            or not _ordinary(heard[start-1:start])):
+        return None
+    spoken = normalize_alignment(heard[start:])
+    qend = len(m.transcript)-int(trailing)
+    q = qend-len(spoken)
+    if (q < m._evidence_floor or m.transcript[q:qend] != spoken
+            or not _prefix_supported(m, min(held, first), first, q, True)):
+        return None
+    # If the canonical cursor already entered a digit group, require an
+    # adjacent anchor as well as the original unpainted raw boundary.
+    if held > first and (first < 3 or q-3 < m._evidence_floor
+                         or m.transcript[q-3:q] != m.script[first-3:first]):
+        return None
+    # A native recovery can start after *all* counts in a run. This case
+    # can withhold colour on an already committed advance, never grant it.
+    # Require all raw words and quantities in consecutive voiced windows,
+    # a literal anchor, and an exact suffix path after the final counter.
+    detached = (not conflicts and len(groups) >= 2 and held == first and path
+                and path[0][2] in (groups[-1][1], groups[-1][1]+1))
+    if detached:
+        anchor = m.script[max(0, first-4):first]
+        if (len(anchor) != 4 or not _ordinary(anchor) or q-4 < m._evidence_floor
+                or m.transcript[q-4:q] != anchor or not heard[:start].endswith(anchor)
+                or not voiced.endswith(heard[start:]) or end-groups[-1][1] < minimum
+                or m.script.find(m.script[first-4:end]) != m.script.rfind(m.script[first-4:end])):
+            return None
+    exact = {(a, c) for a, b, c, d, ok in path if ok and b-a == d-c == 1}
+    masks, pairs = [], set()
+    last_right, last_token = right, tokens[0]
+    for i, ((left, stop, r0, r1, value), token) in enumerate(zip(groups, tokens)):
+        prefix = heard[:token.end()]
+        if token.start() and heard[token.start()-1] == '第' and raw[r0-1:r0] == '第':
+            prefix = token.group()
+        heard_value = _heard_integer(prefix)
+        unit = raw[r1:r1+1]
+        if (not heard_value or unit not in _COUNTERS or layout.raw_row_for(r0) != layout.raw_row_for(r1-1)
+                or _CONTEXT.search(raw[:r0]) and raw[r0-1:r0] != '第'
+                or not _INTEGER.fullmatch(value) or m.transcript[q:q+len(heard_value)] != heard_value):
+            return None
+        q1 = q + len(heard_value)
+        outside = detached or (i == 0 and (heard_value, value) not in conflicts)
+        if value == heard_value:
+            if not detached and any((q+j, left+j) not in exact for j in range(stop-left)):
+                return None
+        else:
+            if (raw[r0:r1] != value or _CONTEXT.search(raw[:r0])
+                    or r0 and raw[r0-1] not in _SEPARATORS and not _ordinary(raw[r0-1])
+                    or (not outside and (heard_value, value) not in conflicts)):
+                return None
+            # A local match may begin on or just beyond the counter
+            # when the disputed values do not even share one digit.
+            if outside and not detached:
+                anchor = m.script[max(0, left-4):left]
+                if (not path or path[0][2] not in (stop, stop+1) or len(anchor) != 4
+                        or not _ordinary(anchor) or q-4 < m._evidence_floor
+                        or m.transcript[q-4:q] != anchor):
+                    return None
+            elif not detached and not any((u, t) in exact for u in range(q, q1) for t in range(left, stop)):
+                return None
+            row = layout.raw_row_for(r0)
+            masks.append(dict(line_index=row, start=r0-layout.raw_starts[row], end=r1-layout.raw_starts[row]))
+            if not outside:
+                pairs.add((heard_value, value))
+            last_right, last_token = stop, token
+        if stop == end:
+            # A second, exact count can close the native five-character
+            # suffix. It cannot be a disputed or partially matched token.
+            if conflicts or value != heard_value or token.end() != len(heard):
+                return None
+            q = q1
+            break
+        nxt = groups[i+1][0] if i+1 < len(groups) else end
+        raw_end = groups[i+1][2] if i+1 < len(groups) else _frontier(layout, end)
+        fragment = m.script[stop:nxt]
+        words = heard[token.end():tokens[i+1].start() if i+1 < len(tokens) else None]
+        skip = int(outside and value != heard_value and path[0][2] == stop+1)
+        if detached:
+            skip = min(len(fragment), max(0, path[0][2]-stop))
+        if (not _ordinary(fragment) or fragment != words or
+                ''.join(ch for ch in raw[r1:raw_end] if ch not in _SEPARATORS) != words
+                or any((q1+j, stop+j) not in exact for j in range(skip, len(fragment)))):
+            return None
+        q = q1 + len(fragment)
+    tail = m.script[last_right:end]
+    # Require at least two distinct voiced windows *after* the last
+    # disputed quantity, including the actual source of the final glyph.
+    owners = {_native(token, 'window') for lo, hi, token in m._source_event_spans
+              if hi > qend-len(tail) and lo < qend}
+    # A previous silent/ambiguous interval cannot donate witnesses.
+    # A fresh, unique ordinary suffix can reconnect the exact path.
+    available = {w[0] for w in windows}
+    if not owners.issubset(available):
+        if (len(voiced) < 6 or not _ordinary(voiced) or not tail.endswith(voiced)
+                or m.script.find(voiced) != m.script.rfind(voiced)):
+            return None
+        owners = {_native(token, 'window') for lo, hi, token in m._source_event_spans
+                  if hi > qend-len(voiced) and lo < qend}
+    if (not masks or q != qend or set(conflicts) != pairs or len(tail) < minimum
+            or len(heard)-last_token.end() <= len(windows[-1][1])-int(trailing)
+            or len(owners) < 2 or windows[-1][0] not in owners
+            or not owners.issubset(available)
+            or m.script.find(tail) != m.script.rfind(tail)
+            or not path or (path[-1][1], path[-1][3]) != (qend, end)):
+        return None
+    return masks
+
+
 class NumericPaint:
-    def __init__(self, enabled):
+    def __init__(self, enabled, *, extended=True):
+        self.extended = extended
         self.enabled = enabled
         self.failure = self.last = self.epoch = self.visible = None
-        self.previous_cursor = None
+        self.previous = self.run_origin = None
         self.count = 0
         self.excluded = []
         self.windows = deque(maxlen=32)
@@ -210,34 +387,89 @@ class NumericPaint:
         if (not packet['reading_advanced'] or not cue['fresh_match']
                 or recovery['evidence_source'] != 'committed_aligned_support'
                 or matched is None or not matched.advanced or matched.candidate_rejection
-                or matched.recovery_mode != 'exact' or matched.recovery_reason != 'exact_primary'
                 or not (end == matched.cursor == matched.candidate_end == m.cursor)):
             return
         projecting = base['source'] == 'hold'
+        primary = matched.recovery_mode == 'exact' and matched.recovery_reason == 'exact_primary'
+        if self.extended and self._series(packet, view, matched, end, projecting, primary):
+            return
+        if not primary:
+            return
         if projecting:
             if (not cue['trusted_match'] or len(matched.numeric_conflicts) != 1
                     or end <= (self.visible or base)['cursor']):
                 return
             held, conflict, minimum = base['cursor'], matched.numeric_conflicts[0], 6
         else:
-            held, conflict, minimum = self.previous_cursor, None, 5
+            held, conflict, minimum = self.previous['cursor'] if self.previous else None, None, 5
             if (self.visible or held is None or matched.numeric_conflicts
                     or base['source'] != 'committed' or base['cursor'] != end
                     or not base['fresh'] or not base['advanced']
                     or not m.script[held:held+1].isdigit()):
                 return
         candidate = _span(view, held, end, minimum)
+        retry = bool(not candidate and self.extended and projecting
+                     and (self.visible or self.run_origin) and self.excluded)
+        if retry:
+            # The earliest conflict can fall outside the aligner's sliding
+            # window while a later one is still active. Revalidate the
+            # most recent already excluded count, never skip a new one.
+            last = self.excluded[-1]
+            raw = view.layout.raw_starts[last['line_index']] + last['start']
+            held = view.layout.canonical_at_raw(raw)
+            candidate = _span(view, held, end, minimum)
         if not candidate:
             return
         mask = candidate[-1]
-        if self.visible:
+        if self.visible or retry:
             if self.excluded[-1] != mask:
                 return
         elif len(self.excluded) >= _MAX_GAPS or (self.excluded and
                 (mask['line_index'], mask['start']) < (self.excluded[-1]['line_index'], self.excluded[-1]['end'])):
             return
-        if not _exact_tail(view, held, candidate, end, conflict, self.windows, minimum):
+        if not _exact_tail(view, held, candidate, end, conflict, self.windows, minimum, self.extended):
             return
+        self._apply(packet, view, base, end, mask, projecting)
+
+    def _series(self, packet, view, matched, end, projecting, primary):
+        base = packet['reading_progress']
+        if projecting:
+            if (not packet['controller']['trusted_match'] or not matched.numeric_conflicts
+                    or end <= (self.visible or base)['cursor']
+                    or not (primary or self.visible and matched.recovery_reason == 'local_recovery')):
+                return False
+            origin = base
+        else:
+            origin = self.previous
+            if (self.visible or not origin or end-origin['cursor'] < 7 or matched.numeric_conflicts
+                    or base['source'] != 'committed' or base['cursor'] != end
+                    or not base['fresh'] or not base['advanced'] or matched.recovery_mode != 'exact'):
+                return False
+        masks = _count_run(view, origin, end, matched.numeric_conflicts, self.windows,
+                           trailing=projecting and not primary)
+        if (not masks and projecting and self.run_origin and self.excluded):
+            again = _count_run(view, self.run_origin, end, matched.numeric_conflicts,
+                               self.windows, trailing=not primary)
+            if again and all(mask in self.excluded for mask in again):
+                masks = again
+        if not masks:
+            return False
+        known = [x for x in self.excluded if x in masks]
+        new = masks[len(known):]
+        if (masks[:len(known)] != known or len(self.excluded)+len(new) > _MAX_GAPS
+                or self.visible and self.excluded[-1] not in known):
+            return False
+        if new and self.excluded:
+            prev = self.excluded[-1]
+            if (new[0]['line_index'], new[0]['start']) < (prev['line_index'], prev['end']):
+                return False
+        self.excluded.extend(new)
+        self._apply(packet, view, base, end, masks[-1], projecting)
+        if not projecting:
+            self.run_origin = origin
+        return True
+
+    def _apply(self, packet, view, base, end, mask, projecting):
         if projecting:
             layout = view.layout
             raw = _frontier(layout, end)
@@ -256,9 +488,14 @@ class NumericPaint:
         base = packet['reading_progress']
         if base['reset'] or base['epoch'] != self.epoch:
             self.epoch = base['epoch']
-            self.visible = self.last_window = None
+            self.visible = self.last_window = self.previous = self.run_origin = None
             self.windows.clear()
             self.excluded.clear()
+        # A previously withheld count may re-enter the matcher window
+        # after an ordinary boundary commit. Re-prove it from the same
+        # voiced sequence, never from an older epoch or a stale location.
+        if self.run_origin and base['cursor']-self.run_origin['cursor'] > view.suffix_window:
+            self.run_origin = None
         if self.visible:
             if base['cursor'] >= self.visible['cursor']:
                 self.visible = None
@@ -270,7 +507,7 @@ class NumericPaint:
             except Exception as exc:
                 self.failure = type(exc).__name__
                 self.windows.clear()
-        self.previous_cursor = (self.visible or base)['cursor']
+        self.previous = self.visible or base
         # Exclusions live to the end of this epoch, including ordinary
         # catch-up, terminal colour, redraw and stop. Never mutate P3/P5.
         if self.excluded:
@@ -282,5 +519,5 @@ class NumericPaint:
                 if 'follow_input' in event:
                     event['follow_input']['reading_progress'] = dict(paint)
         packet['follow_recovery']['numeric_paint'] = dict(
-            enabled=True, applied_count=self.count, unconfirmed_count=len(self.excluded),
+            enabled=True, extended=self.extended, applied_count=self.count, unconfirmed_count=len(self.excluded),
             last_application=self.last, failure=self.failure)

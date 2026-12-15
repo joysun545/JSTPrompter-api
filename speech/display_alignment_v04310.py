@@ -10,6 +10,7 @@ import copy
 import math
 
 from speech import complete_row_handoff
+from speech.cue_rhythm import RecoveryEvidence, RhythmicCueController
 
 from speech.display_alignment_v0439 import (
     DisplayFollowRecoveryBridge as _OriginalBridge, DisplayLayout, DisplayMatcherView,
@@ -394,13 +395,15 @@ def make_display_core(alignment_lines, display_lines, start_index=0,
                       progress_epoch_prefix='reading', *, continuous_active=True,
                       ledger_factory=None, post_recovery_active=True,
                       presentation_active=True, terminal_paint_active=True,
-                      resume_handoff_active=True, complete_row_active=True):
+                      resume_handoff_active=True, complete_row_active=True,
+                      rhythm_active=False):
     layout = DisplayLayout(alignment_lines, display_lines)
     matcher = DisplayMatcherView(alignment_lines, display_lines, layout=layout,
                                  post_recovery_active=post_recovery_active,
                                  terminal_paint_active=terminal_paint_active)
     matcher.seek(start_index)
-    controller = ShortEvidenceCueControllerV0423(display_lines, catchup_interval_sec=.60)
+    policy = RhythmicCueController if rhythm_active else ShortEvidenceCueControllerV0423
+    controller = policy(display_lines, catchup_interval_sec=.60)
     controller.norm_lines = list(matcher.norm_lines)
     controller.starts, controller.ends = list(matcher.starts), list(matcher.ends)
     controller.total_chars = len(matcher.script)
@@ -409,6 +412,9 @@ def make_display_core(alignment_lines, display_lines, start_index=0,
         progress_epoch_prefix=progress_epoch_prefix, presentation_active=presentation_active,
         terminal_paint_active=terminal_paint_active, resume_handoff_active=resume_handoff_active,
         complete_row_active=complete_row_active)
+    if rhythm_active:
+        bridge.row_evidence_tracker = RecoveryEvidence(display_lines)
+        bridge.row_evidence_tracker.lines = list(matcher.norm_lines)
     matcher._continuous_bridge = bridge
     values = str(progress_epoch_prefix).rsplit(':', 1)
     if len(values) == 2 and values[0] and values[1].isdigit():

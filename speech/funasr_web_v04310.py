@@ -32,6 +32,7 @@ from speech.follow_recovery_v0423 import FollowRecoveryBridge
 from speech.lexical_paint import LexicalPaint
 from speech.tail_paint import TailPaint
 from speech.numeric_paint import NumericPaint
+from speech.term_paint import TermPaint
 from speech_lab.alignment.text_alignment_engine_v21 import normalize
 from speech.cue_controller_v0423 import ShortEvidenceCueControllerV0423
 
@@ -105,7 +106,8 @@ class Session:
     def __init__(self, lines, start_index, capture=None, alignment_lines=None, *,
                  presentation_active=True, terminal_paint_active=True,
                  resume_handoff_active=True, complete_row_active=True, lexical_paint_active=True, tail_paint_active=True,
-                 numeric_paint_active=True):
+                 numeric_paint_active=True, numeric_recovery_active=True, cue_rhythm_active=True,
+                 term_paint_active=True):
         if np is None:
             raise FunASRError(503, "NumPy 无法导入，语音跟读暂不可用；拍摄和录像仍可使用。")
         self.presentation_active = bool(presentation_active)
@@ -115,6 +117,9 @@ class Session:
         self.lexical_paint_active = bool(lexical_paint_active)
         self.tail_paint_active = bool(tail_paint_active)
         self.numeric_paint_active = bool(numeric_paint_active)
+        self.numeric_recovery_active = bool(numeric_recovery_active)
+        self.cue_rhythm_active = bool(cue_rhythm_active)
+        self.term_paint_active = bool(term_paint_active)
         self.id = secrets.token_hex(16)
         self.lines = list(lines)
         self.alignment_lines = list(alignment_lines) if alignment_lines is not None else None
@@ -147,9 +152,13 @@ class Session:
 
     def reset_alignment(self, index):
         protocol = (self.capture or {}).get("numericPaintVersion")
+        modern = type(protocol) is int and protocol == 1
+        self.term_paint = TermPaint(self.term_paint_active and self.presentation_active
+                                    and self.alignment_lines is not None and modern)
         self.numeric_paint = NumericPaint(self.numeric_paint_active and self.presentation_active
                                           and self.alignment_lines is not None
-                                          and type(protocol) is int and protocol == 1)
+                                          and modern,
+                                          extended=self.numeric_recovery_active)
         self.tail_paint = TailPaint(self.tail_paint_active and self.presentation_active)
         self.lexical_paint = LexicalPaint(self.lexical_paint_active and self.presentation_active)
         if self.alignment_lines is not None:
@@ -158,7 +167,8 @@ class Session:
                 progress_epoch_prefix=f"{self.id}:{self.seek_count}",
                 presentation_active=self.presentation_active,
                 terminal_paint_active=self.terminal_paint_active, resume_handoff_active=self.resume_handoff_active,
-                complete_row_active=self.complete_row_active)
+                complete_row_active=self.complete_row_active,
+                rhythm_active=self.cue_rhythm_active and self.presentation_active and modern)
         else:
             # Preserve the existing contract for callers without a display map.
             self.matcher = WebTextAlignmentV043(self.lines)
@@ -179,7 +189,8 @@ class FunASRWebService:
     def __init__(self, model_factory=None, diagnostics_dir=None, *, presentation_active=True,
                  terminal_paint_active=True, resume_handoff_active=True, complete_row_active=True,
                  lexical_paint_active=True, tail_paint_active=True,
-                 numeric_paint_active=True):
+                 numeric_paint_active=True, numeric_recovery_active=True, cue_rhythm_active=True,
+                 term_paint_active=True):
         self.lock = threading.RLock()
         self.inference_lock = threading.RLock()
         # The HTTP handler changes with each packet. Keep native inference
@@ -192,6 +203,9 @@ class FunASRWebService:
         self.lexical_paint_active = bool(lexical_paint_active)
         self.tail_paint_active = bool(tail_paint_active)
         self.numeric_paint_active = bool(numeric_paint_active)
+        self.numeric_recovery_active = bool(numeric_recovery_active)
+        self.cue_rhythm_active = bool(cue_rhythm_active)
+        self.term_paint_active = bool(term_paint_active)
         self.model_factory = model_factory
         self.model = None
         self.sessions = {}
@@ -236,6 +250,10 @@ class FunASRWebService:
                     "presentationEnabled": self.presentation_active,
                     "terminalPaintEnabled": self.terminal_paint_active,
                     "resumeHandoffEnabled": self.resume_handoff_active,
+                    "termPaintEnabled": self.presentation_active and self.term_paint_active,
+                    "cueRhythmEnabled": self.presentation_active and self.cue_rhythm_active,
+                    "numericRecoveryEnabled": (self.presentation_active and self.numeric_paint_active
+                                               and self.numeric_recovery_active),
                     "numericPaintEnabled": self.presentation_active and self.numeric_paint_active,
                     "tailPaintEnabled": self.presentation_active and self.tail_paint_active,
                     "lexicalPaintEnabled": self.presentation_active and self.lexical_paint_active,
@@ -335,7 +353,10 @@ class FunASRWebService:
                           terminal_paint_active=self.terminal_paint_active, resume_handoff_active=self.resume_handoff_active,
                           complete_row_active=self.complete_row_active,
                           lexical_paint_active=self.lexical_paint_active, tail_paint_active=self.tail_paint_active,
-                          numeric_paint_active=self.numeric_paint_active)
+                          numeric_paint_active=self.numeric_paint_active,
+                          numeric_recovery_active=self.numeric_recovery_active,
+                          cue_rhythm_active=self.cue_rhythm_active,
+                          term_paint_active=self.term_paint_active)
         session.workspace = workspace
         with self.lock:
             if self.closed:
@@ -474,6 +495,7 @@ class FunASRWebService:
             session.lexical_paint.publish(payload, session.matcher, matched, SPEECH_ON_RMS)
             session.tail_paint.publish(payload, session.matcher, matched, SPEECH_ON_RMS)
             session.numeric_paint.publish(payload, session.matcher, matched, SPEECH_ON_RMS)
+            session.term_paint.publish(payload, session.matcher, matched, SPEECH_ON_RMS)
         return payload
 
     @staticmethod

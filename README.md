@@ -120,6 +120,30 @@ P4 的直接回退基线为 P3 `8db4224a2efb958bf897d500786de8e25848743f`。
 - 新页面在启动请求中提供 `capture.numericPaintVersion=1` 和 `alignmentLines`。旧客户端继续沿用原逻辑。`/api/speech/status` 中的 `numericPaintEnabled` 表示服务端开关。导出文件中 `server.latest_speech.follow_recovery.numeric_paint` 的 `applied_count` 是应用修正的窗口数，`unconfirmed_count` 是当前存疑数字的组数，`failure` 记录异常类型。每帧的 `reading_progress.unconfirmed_numbers` 使用从零开始的行号和行内字符范围，按 Unicode 码点计数，包含起点、不含终点。
 - 单独关闭 P6 时，在 `/etc/jstp/options.env` 中设置 `JOYSUN_NUMERIC_PAINT=0`，保留其他设置。保存录像后在空闲时执行 `systemctl restart jstp` 并强制刷新。删除该项并重启可恢复默认行为。关闭父级展示功能也会关闭 P6。P5 基线为 `1d753d8918616ff1c6dbebb56647897af10c12fb`。
 
+## P7 真机候选版
+
+**P5 继续作为已验收的回退基线。P6 保留为中间版本，P7 等待真机验收。** 沿用 V0.4.3.10 的接口。部署后通过 Git 提交号和下表中的开关核对版本。保存录像后再升级，重新打开页面使前后端同步。
+
+| 项目 | 默认行为 | 单独关闭 |
+| --- | --- | --- |
+| 数字变色 | 处理数字分包、数前多识别一个字和相邻多组数量。按原稿位置保留存疑数字的原色，有可靠证据的后文继续变绿 | `JOYSUN_NUMERIC_RECOVERY=0` 恢复 P6 数字策略 |
+| 跟读节奏 | 误识别后，下一行有连续两次识别支持、独一且完整匹配的 6 至 7 个前缀字符时可追一行。距上次翻行不足 0.9 秒时暂缓未读完行的预测翻行，读完即沿用原逻辑 | `JOYSUN_CUE_RHYTHM=0` |
+| 术语变色 | 依据完整术语、左侧已读文字和后续原字识别“一物一码”“质量追溯”“物料清单”等有限同音或近音误写。仅修正颜色，保留原始识别文本 | `JOYSUN_TERM_PAINT=0` |
+| 分行 | 在字数和宽度都容许时，调整相邻两行的断点，尽量保留数量短语和复合词。保留手动换行、标点和型号保护 | 工作台根地址加 `?phraseLayout=0` 后重新打开 |
+
+数字扩展沿用 P6 的整数、量词和客户端要求。一次最多核对六组数。新增变绿需要存疑值后至少六个字符及多个发声窗口的证据。若跟读已自行推进，只能保留存疑值原色，此时至少需要五个后续字符。完全漏读、语音证据中断或型号、小数、正负号等情况可能仍按原规则处理。颜色用于辅助跟读，不能代替数字校对。停顿、手动定位或重读后，旧证据不能单独触发翻行。
+
+服务端开关位于 `/etc/jstp/options.env`。保留原有设置，修改后在空闲时执行 `systemctl restart jstp`。访问 `/api/speech/status` 核对 `numericPaintEnabled`、`numericRecoveryEnabled`、`cueRhythmEnabled`、`termPaintEnabled`。启用数字扩展还需开启 P6 的 `JOYSUN_NUMERIC_PAINT`。运行记录的 `follow_recovery.numeric_paint` 和 `follow_recovery.term_paint` 可查触发次数及异常。只需临时关闭全部数字修正时设 `JOYSUN_NUMERIC_PAINT=0`。
+
+**固定退回 P5** 时，完成下节所述备份并确认工作区干净，然后执行以下命令。部署脚本的普通 `rollback` 仅返回上一次安装的版本，可能是 P6。
+
+```bash
+cd /root/JSTPrompter-api &&
+git fetch origin main &&
+git switch --detach 1d753d8918616ff1c6dbebb56647897af10c12fb &&
+python3 -B deploy/jstp.py install --reuse-venv
+```
+
 ## 更新与回退
 
 更新前先保存全部录像，备份 `/var/lib/jstp/data`。备份 SQLite 数据库和媒体时应暂停写入，保留整个目录。获取新提交后检出已审核的版本，再重复安装。发布脚本要求检出目录无未提交文件。依赖按版本单独安装，服务只指向当前版本。
@@ -164,4 +188,5 @@ node tests/web_transport.mjs
 node tests/web_export.mjs
 node tests/web_word_layout.mjs
 node tests/web_numeric_paint.mjs
+node tests/web_phrase_layout.mjs
 ```

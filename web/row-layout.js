@@ -349,8 +349,78 @@ function rebalanceWholeWords(rows,fits,cap) {
     borrowed:original[0]-countOf(best.head)};
 }
 
+// Phrase boundaries are preferences only. They cannot change word atoms,
+// punctuation ownership, paragraph breaks, or the number of display rows.
+const counter = /(?:[台件套辆个份批组张位人本支箱包条项次只块名家种笔类款吨米元秒天年月日户对部]|批次|公斤|千克|毫米|厘米|公里|小时|分钟|台套)/u;
+const countUnit = new RegExp('^(?:[某每第])?'+numericToken.source+'('+counter.source+')?$','u');
+const unitOnly = new RegExp('^'+counter.source+'$','u');
+const countedNoun = /^(?:设备|机组|控制器|零配件|零部件|配件|产品|物料|货物|订单|合同|客户|用户|问题|方案)$/u;
+const compoundVerb = /^(?:卖出|买入|售出|发出|寄出|退回|收回|入库|出库|交付|返厂|返修|流转|换新|供货|采购|销售|购买|生产|提供|签收|安装|发货|收货|激活|召回|注册|下单|交接|付款|回款)(?:了|过|着)?$/u;
+const compoundNoun = /^(?:生产计划|生产批次|终端交付|终端销售|质量追溯|售后服务|渠道库存|销售渠道|经销商|现金流|闭环|一机一码)$/u;
+
+function phraseCuts(atoms) {
+  const avoid = new Set(), nouns = new Set();
+  const forms = atoms.map(a => a.text.normalize('NFKC').trim().replace(/^[\p{Ps}\p{Pi}"']+|\p{P}+$/gu,''));
+  for (let i=0; i<atoms.length-1; i++) {
+    if (atoms[i].kinds.includes('model')) continue;
+    // A word segmenter may emit either 十 / 台 or 十台. Keep the counter
+    // with the number first, and with the counted noun when both can fit.
+    const count = atoms[i].kinds.includes('numeric') && countUnit.exec(forms[i]);
+    if (count && (count[1] || unitOnly.test(forms[i+1]))) {
+      const unit = count[1] ? i : i+1;
+      if (unit !== i) avoid.add(unit);
+      if (forms[i-1] === '第') avoid.add(i);
+      if (countedNoun.test(forms[unit+1])) nouns.add(unit+1);
+    }
+    // Match complete word pieces only. Never join part of a longer word or
+    // reinterpret an overlapping pair such as the 发 in 开发 / 出口.
+    let term = forms[i];
+    for (let j=i+1; j<atoms.length && term.length<4; j++) {
+      term += forms[j];
+      if (!(compoundVerb.test(term) || compoundNoun.test(term)) ||
+          adjacentWord.test((forms[i-1]?.at(-1) || '')+term[0]) ||
+          adjacentWord.test(term.at(-1)+(forms[j+1]?.[0] || ''))) continue;
+      for (let k=i+1; k<=j; k++) avoid.add(k);
+    }
+  }
+  return index => avoid.has(index) ? 2 : nouns.has(index) ? 1 : 0;
+}
+
+function preferWholePhrases(rows,atoms,fits,segment,events) {
+  const cost = phraseCuts(atoms);
+  let start = 0;
+  for (let i=0; i<rows.length-1; i++) {
+    const left = rows[i], right = rows[i+1], current = cost(start+left.length);
+    if (!current) { start += left.length; continue; }
+    const joined = [...left,...right], before = [countOf(left),countOf(right)];
+    let best = null;
+    for (let cut=1; cut<joined.length; cut++) {
+      const penalty = cost(start+cut);
+      if (penalty >= current) continue;
+      const head = joined.slice(0,cut), tail = joined.slice(cut);
+      const a = countOf(head), b = countOf(tail);
+      if (Math.min(a,b)<3 || !fits(head) || !fits(tail)) continue;
+      // Prefer a clear boundary, then a balanced pair close to the old cut.
+      const move = Math.abs(a-before[0]), score = Math.abs(a-b)+move;
+      if (!best || penalty<best.penalty || (penalty===best.penalty &&
+          (score<best.score || (score===best.score && move<best.move))))
+        best = {head,tail,penalty,score,move,after:[a,b]};
+    }
+    if (best) {
+      rows[i] = best.head; rows[i+1] = best.tail;
+      events.push({segment,before,after:best.after,borrowed:before[0]-best.after[0],
+        reason:'whole_phrase_balance'});
+    }
+    start += rows[i].length;
+  }
+}
+
+const phraseLayoutDefault = typeof location === 'undefined' ||
+  new URLSearchParams(location.search).get('phraseLayout') !== '0';
+
 export function layoutDisplayRows(alignmentLines, {
-  maxChars = 10, maxWidth = Infinity, measureText = null, hardBreakOffsets = []
+  maxChars = 10, maxWidth = Infinity, measureText = null, hardBreakOffsets = [],
+  phraseLayout = phraseLayoutDefault
 } = {}) {
   const requestedCap = Number(maxChars);
   const cap = Number.isFinite(requestedCap) ? Math.max(1,Math.min(10,Math.trunc(requestedCap))) : 10;
@@ -392,6 +462,8 @@ export function layoutDisplayRows(alignmentLines, {
       rebalanceEvents.push({segment:segmentIndex,before:balanced.before,after:balanced.after,
         borrowed:balanced.borrowed,reason:balanced.borrowed ? 'whole_word_tail_balance' : 'word_boundary_preserved'});
     }
+    if (phraseLayout && !words.degraded && rows.length>1 && !measurementFallback)
+      preferWholePhrases(rows,words.atoms,group=>fits(group) && !measurementFallback,segmentIndex,rebalanceEvents);
     for (const atoms of rows) {
       const value = textOf(atoms), index = lines.length;
       lines.push(value);
