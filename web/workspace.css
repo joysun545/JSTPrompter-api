@@ -60,6 +60,14 @@ body {
   letter-spacing: 1.4px;
   white-space: nowrap;
 }
+/* Keep the build visible inside the existing second line, outside #stage. */
+.brand #uiRevision {
+  display: inline-block;
+  font: 600 11px/1.15 var(--mono);
+  letter-spacing: 0;
+  color: var(--lime);
+  vertical-align: baseline;
+}
 .rail nav {
   min-width: 0;
   min-height: 0;

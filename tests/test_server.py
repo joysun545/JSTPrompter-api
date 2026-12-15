@@ -94,7 +94,18 @@ class ServerTests(unittest.TestCase):
                      "/%2e%2e%2fprivate.js", "/data/studio.sqlite3", "/api/overlay"):
             self.request(path, status=404)
 
-    def test_m13_entry_and_assets(self):
+    def test_workspace_version_is_visible_and_matches_export(self):
+        page = self.request("/").decode()
+        version = page.split('data-ui-revision="',1)[1].split('"',1)[0]
+        brand = page.split('id="appSwitcher"',1)[1].split('</button>',1)[0]
+        label = '<span id="uiRevision">' + version + '</span>'
+        self.assertIn('<small>智能提词器 ' + label + '</small>', brand)
+        self.assertEqual(page.count('id="uiRevision"'), 1)
+        self.assertIn('<title>JoySun 智能提词器 ' + version + '</title>',page)
+        self.assertIn("revision: '" + version + "'", self.request('/mobile.js').decode())
+        self.assertNotIn(label, page.split('id="stage"',1)[1])
+
+    def test_m14_entry_and_assets(self):
         page = self.request("/").decode()
         self.assertIn('data-ui-revision="M1.4"', page)
         self.assertIn('viewport-fit=cover', page)
