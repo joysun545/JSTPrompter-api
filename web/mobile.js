@@ -129,6 +129,6 @@ export function mountWorkspace(compact, refresh) {
 
   return {
     placeNotice,
-    diagnostics: () => ({revision: 'M1.3', ...geometry(), history: history.slice()}),
+    diagnostics: () => ({revision: 'M1.4', ...geometry(), history: history.slice()}),
   };
 }

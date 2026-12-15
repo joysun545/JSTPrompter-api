@@ -93,7 +93,7 @@ for(const compact of [false,true]){
     if(url.endsWith('/start')){
       const {capture}=JSON.parse(opts.body);
       assert.equal(capture.compactRows,compact);
-      assert.equal(capture.followRevision,compact?13:12);
+      assert.equal(capture.followRevision,compact?14:12);
       assert.equal(capture.trackSettings.sampleRate,48000);
       assert.equal(capture.contextSampleRate,16000);
       return Response.json({id:'private-id'});

@@ -52,7 +52,7 @@ class TestPrecision(unittest.TestCase):
     def test_opt_in_and_clean_reset(self):
         rows = ['设备检验。', '质量追溯。']
         for rev, compact, expected in [(13, True, MobilePrecision), (12, True, MobileFollow),
-                                       (13, False, type(None)), (14, True, type(None))]:
+                                       (13, False, type(None)), (15, True, type(None))]:
             session = Session(rows, 0, dict(numericPaintVersion=1, followRevision=rev, compactRows=compact),
                               alignment_lines=rows)
             session.reset_alignment(0)

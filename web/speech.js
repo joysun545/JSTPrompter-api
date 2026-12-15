@@ -164,7 +164,7 @@ export class SpeechFollower {
       const started=await this.transport.request("start","/api/speech/start", {
         headers: {"Content-Type":"application/json"},signal:session.abort.signal,
         body: JSON.stringify({lines,startIndex,...(Array.isArray(alignmentLines)?{alignmentLines}:{}),capture:{
-          numericPaintVersion:1, followRevision:compact ? 13 : 12,
+          numericPaintVersion:1, followRevision:compact ? 14 : 12,
           compactRows:compact,
           contextSampleRate:context.sampleRate,trackLabel:track.label || "",
           trackSettings:Object.fromEntries(Object.entries(track.getSettings?.() || {}).filter(
