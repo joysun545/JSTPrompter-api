@@ -39,6 +39,8 @@ from speech.mobile_follow import MobileFollow
 from speech.mobile_precision import MobilePrecision
 from speech.mobile_continuity import MobileContinuity
 from speech.mobile_recovery import MobileRecovery
+from speech.mobile_resync import MobileResync
+from speech.mobile_bridge import AdjacentMatcher
 from speech_lab.alignment.text_alignment_engine_v21 import normalize
 from speech.cue_controller_v0423 import ShortEvidenceCueControllerV0423
 
@@ -189,8 +191,11 @@ class Session:
                                     partial=self.partial_tail_active and modern)
         self.lexical_paint = LexicalPaint(self.lexical_paint_active and self.presentation_active)
         if self.alignment_lines is not None:
+            use_adjacent = (modern and self.presentation_active and self.capture.get("compactRows") is True
+                            and self.capture.get("followRevision") == 16)
             self.matcher, self.controller, self.follow_bridge = make_display_core(
                 self.alignment_lines, self.lines, index,
+                inner=AdjacentMatcher(self.alignment_lines) if use_adjacent else None,
                 progress_epoch_prefix=f"{self.id}:{self.seek_count}",
                 presentation_active=self.presentation_active,
                 terminal_paint_active=self.terminal_paint_active, resume_handoff_active=self.resume_handoff_active,
@@ -210,9 +215,11 @@ class Session:
                 progress_epoch_prefix=f"{self.id}:{self.seek_count}")
         self.mobile_follow = None
         if (modern and self.presentation_active and self.alignment_lines is not None
-                and self.capture.get("followRevision") in (12, 13, 14, 15) and self.capture.get("compactRows") is True):
-            cls = {12: MobileFollow, 13: MobilePrecision, 14: MobileContinuity, 15: MobileRecovery}[self.capture["followRevision"]]
+                and self.capture.get("followRevision") in (12, 13, 14, 15, 16) and self.capture.get("compactRows") is True):
+            cls = {12: MobileFollow, 13: MobilePrecision, 14: MobileContinuity, 15: MobileRecovery, 16: MobileResync}[self.capture["followRevision"]]
             self.mobile_follow = cls(self.matcher.layout, index)
+            if use_adjacent:
+                self.mobile_follow.adjacent = self.matcher.inner
             if isinstance(self.mobile_follow, MobileContinuity):
                 self.mobile_follow.ending.enabled = self.terminal_paint_active
             if isinstance(self.mobile_follow, MobilePrecision):
@@ -637,6 +644,10 @@ class FunASRWebService:
         session.inferred_samples += captured_samples
         session.unfinalized = not final
         native_id = (session.seek_count, session.cache_generation, seq, kind)
+        level = round(pcm_rms(samples), 6)
+        if isinstance(session.mobile_follow, MobileResync):
+            session.matcher.inner.note_window(native_id, text, level,
+                kind == "window" and not final and captured_samples == samples.size == session.profile["inference_samples"])
         before_hook = getattr(session.matcher, "continuous_before", None)
         before = before_hook(text, "delta", native_id) if before_hook is not None and text else None
         matched = (session.matcher.add_event(text, mode="delta", event_id=native_id)
@@ -647,7 +658,7 @@ class FunASRWebService:
                  "padding_samples": int(samples.size) - captured_samples,
                  "capture_time_sec": session.audio_samples / SAMPLE_RATE,
                  "audio_end_sample": session.inferred_samples + session.discarded_samples,
-                 "window_rms": round(pcm_rms(samples), 6), "asr_delta": text,
+                 "window_rms": level, "asr_delta": text,
                  "transcript": session.matcher.raw_transcript,
                  "alignment_transcript": session.matcher.transcript,
                  "matcher_evidence_chars": matched.evidence_chars if matched is not None else 0,
@@ -766,7 +777,7 @@ class FunASRWebService:
             if events and "presentation" in payload:
                 events[-1]["presentation"] = deepcopy(payload["presentation"])
                 report = payload["follow_recovery"]
-                mobile = report.get("m15") or report.get("m14") or report.get("m13") or report.get("m12")
+                mobile = report.get("m16") or report.get("m15") or report.get("m14") or report.get("m13") or report.get("m12")
                 if mobile:
                     events[-1]["mobile_follow"] = {**mobile,
                         "progress": deepcopy(payload["reading_progress"])}

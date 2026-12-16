@@ -398,9 +398,9 @@ def make_display_core(alignment_lines, display_lines, start_index=0,
                       presentation_active=True, terminal_paint_active=True,
                       resume_handoff_active=True, complete_row_active=True,
                       rhythm_active=False, paired_resume_active=False,
-                      term_cue_active=False, whole_resume_active=False):
+                      term_cue_active=False, whole_resume_active=False, inner=None):
     layout = DisplayLayout(alignment_lines, display_lines)
-    matcher = DisplayMatcherView(alignment_lines, display_lines, layout=layout,
+    matcher = DisplayMatcherView(alignment_lines, display_lines, layout=layout, inner=inner,
                                  post_recovery_active=post_recovery_active,
                                  terminal_paint_active=terminal_paint_active)
     matcher.seek(start_index)

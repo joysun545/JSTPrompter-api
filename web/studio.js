@@ -349,6 +349,7 @@ follower = new SpeechFollower({
       prompt.setPlaying(false);
   },
 });
+media.beforeVideoChunk = backlog => follower.videoSlot?.(backlog);
 prompt = new Prompter($('prompt'), {
   onChange: syncPrompt,
   onMessage: (msg) => notify(msg, true),
@@ -357,12 +358,13 @@ prompt = new Prompter($('prompt'), {
   fullscreenTarget: $('stage'),
   rowView: new PhoneRows(compactScreen),
 });
+follower.onRepair = (active,repeat) => prompt.setRepair(active,repeat);
 prompt.followSeq = () => follower?.session?.deliveringSeq;
-prompt.onVisual = (kind,seq,position,detail) => {
+prompt.onVisual = (kind,seq,position,detail,newLetters) => {
   const clock = follower?.session?.timeline;
   if (!clock || !Number.isSafeInteger(seq)) return;
   clock.add('visual', {kind,seq,atMs:clock.now(),...(kind === 'paint'
-    ? {rawEnd:position,cursor:detail} : {guide:position,transitionMs:detail})});
+    ? {rawEnd:position,cursor:detail,newLetters} : {guide:position,transitionMs:detail})});
 };
 new ResizeObserver(fitFrame).observe($('stage'));
 let speechPreparation=null;

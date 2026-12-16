@@ -46,7 +46,7 @@ function harness(phone=false) {
   bindExport(id=>{assert.equal(id,'exportDiagnostics');return button;},document,media,workflow,prompt,
     follower,[],(message,error,link)=>{notices.push(message);h.link=link;},url,schedule,
     id=>timers.delete(id),{userAgent:'mock'},
-    {diagnostics:()=>({revision:'M1.5',layout:phone?'phone':'desktop'})},{matches:phone});
+    {diagnostics:()=>({revision:'M1.6',layout:phone?'phone':'desktop'})},{matches:phone});
   return h;
 }
 
@@ -151,7 +151,7 @@ async function phoneReportContainsOriginalDataAndLayout() {
   await h.button.click();
   const report=await h.report();
   assert.deepEqual(report.speechTransport.audioCapture,h.follower.transport.audioCapture);
-  assert.deepEqual(report.display,{revision:'M1.5',layout:'phone'});
+  assert.deepEqual(report.display,{revision:'M1.6',layout:'phone'});
   assert.equal(report.server.latest_speech.rows[0].text,'完成');
   assert.equal(report.prompt.displayLines[0],'第一段');
   assert.ok(h.link.download.endsWith('.json'));

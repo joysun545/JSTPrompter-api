@@ -1,3 +1,4 @@
+import {Continuity} from './continuity.js';
 import {validateUnconfirmedNumbers} from './row-layout.js';
 
 const operations = {
@@ -21,6 +22,8 @@ class PhoneTimeline {
   constructor(start) {
     this.start = start;
     this.originUnixMs = Date.now();
+    this.video = {chunks:0, bytes:0, deferred:0, waitMs:0, longestUploadMs:0};
+    this.continuity = new Continuity();
     this.packets = [];
     this.visual = [];
     this.dropped = {packets:0,visual:0};
@@ -37,13 +40,16 @@ class PhoneTimeline {
   }
   snapshot() {
     return {schema:1,originUnixMs:this.originUnixMs,stopRequestMs:this.stopRequestMs,
-      dropped:{...this.dropped},packets:this.packets.slice(),visual:this.visual.slice()};
+      continuity:this.continuity.snapshot(this.packets,this.visual),
+      video:{...this.video}, dropped:{...this.dropped},packets:this.packets.slice(),visual:this.visual.slice()};
   }
   response(item,result,attempt) {
     const receiveMs = this.now();
     const ms = v => Number.isFinite(v) && v>=0 ? Math.round(v*1000)/1000 : null;
     const row = {seq:result.seq, sampleEndMs:item.sampleEndMs, enqueuedMs:item.enqueuedMs,
       sentMs:item.sentMs, receiveMs, attempt,
+      contextMs:item.contextMs, pendingPackets:item.pendingPackets,
+      captureDriftMs:Math.round((item.enqueuedMs-item.sampleEndMs)*10)/10,
       queueMs:ms(item.sentMs-item.enqueuedMs), roundTripMs:ms(receiveMs-item.sentMs),
       serviceMs:ms(result.timing?.serviceMs), inferenceMs:ms(result.inference_ms),
       modelWaitMs:ms(result.inference_wait_seconds*1000),
@@ -165,6 +171,63 @@ export class SpeechFollower {
     this.onTranscript=onTranscript; this.generation=0; this.session=null; this.running=false;
   }
 
+  resetRepair(s) {
+    if(s.repair?.shown && this.session===s) this.onRepair?.(false);
+    s.repair=null;
+  }
+
+  checkRepair(s,p,r) {
+    if(!s.timeline || this.session!==s) return;
+    const frame=s.readingProgress?.value;
+    const at=p.sampleEndMs;
+    const state=s.repair;
+    const live=r.voiceActive ?? (r.controller?.speech_active && r.window_rms>=.006);
+    if(p.suppressed || p.endpoint || !frame || frame.reset || r.final || !Number.isSafeInteger(p.cursor) ||
+       (state && (p.cursor!==state.cursor || frame.epoch!==state.epoch || at-state.last>1500))) {
+      this.resetRepair(s);
+      if(p.suppressed || p.endpoint || !frame || frame.reset || r.final || !Number.isSafeInteger(p.cursor))return;
+    }
+    if(!s.repair) s.repair={cursor:p.cursor,epoch:frame.epoch,first:at,last:at,words:0,shown:false};
+    const run=s.repair;
+    if(!p.deltaChars || !live || r.inference_update!==true || r.reading_progress?.cursor!==p.cursor ||
+       r.reading_progress.epoch!==frame.epoch || frame.advanced) return;
+    if(!run.words)run.first=at;
+    run.words++;
+    run.last=at;
+    if(!run.shown && run.words>=(p.cursor===0?4:3) && at-run.first>=1200) {
+      run.shown=true;
+      this.onRepair?.(true);
+    }
+    if(run.shown && !run.repeat && r.followAction==="recent_phrase_repeat") {
+      run.repeat=true;
+      this.onRepair?.(true,true);
+    }
+    p.repairOffered=run.shown;
+  }
+
+  // Only delay the launch of a new video PUT. Never hold the microphone,
+  // flush, create a second upload queue or reorder an existing audio request.
+  async videoSlot(backlog) {
+    const s=this.session, t=s?.timeline;
+    if(!t || s.stopping || s.failed) return null;
+    const now=t.now(), period=s.windowSamples/48;
+    const due=period-(now-(s.lastPacketAt ?? 0));
+    const busy=()=>s.audioCapture.receivedSamples>s.audioCapture.acceptedSamples;
+    if(backlog===1 && (busy() || (due>=0 && due<=35))) {
+      const budget=120;
+      if(!busy()) await new Promise(resolve=>setTimeout(resolve,Math.ceil(due)+4));
+      const remaining=budget-(t.now()-now);
+      if(busy() && s.drainPromise && remaining>0 && !s.stopping) {
+        let timer;
+        await Promise.race([s.drainPromise.catch(()=>{}),
+          new Promise(resolve=>{timer=setTimeout(resolve,remaining);})]).finally(()=>clearTimeout(timer));
+      }
+      t.video.deferred++;
+      t.video.waitMs+=Math.round(t.now()-now);
+    }
+    return this.session===s && !s.stopping && !s.failed ? t : null;
+  }
+
   seek(index, {force=false}={}) {
     const session=this.session;
     if (!session?.id || session.stopping || !Number.isInteger(index)) return;
@@ -172,6 +235,8 @@ export class SpeechFollower {
     // studio also calls seek in response to our own onMatch. Record that display
     // index before invoking the callback so an automatic turn never resets ASR.
     if ((!force && !session.seekPending && index===session.displayIndex) || index===session.requestedIndex) return;
+    this.resetRepair(session);
+    session.timeline?.continuity?.manual(false,session.seq,index,session.timeline.now());
     session.requestedIndex=index;
     session.seekPending++;
     session.queue.push({type:"seek",index});
@@ -203,8 +268,8 @@ export class SpeechFollower {
       const started=await this.transport.request("start","/api/speech/start", {
         headers: {"Content-Type":"application/json"},signal:session.abort.signal,
         body: JSON.stringify({lines,startIndex,...(Array.isArray(alignmentLines)?{alignmentLines}:{}),capture:{
-          numericPaintVersion:1, followRevision:compact ? 15 : 12,
-          ...(compact ? {requestedWindowMs:480} : {}),
+          numericPaintVersion:1, followRevision:compact ? 16 : 12,
+          ...(compact ? {requestedWindowMs:600} : {}),
           compactRows:compact,
           contextSampleRate:context.sampleRate,trackLabel:track.label || "",
           trackSettings:Object.fromEntries(Object.entries(track.getSettings?.() || {}).filter(
@@ -253,8 +318,11 @@ export class SpeechFollower {
         capture.receivedSamples+=data.byteLength/2;
         capture.maxPendingSamples=Math.max(capture.maxPendingSamples,
           capture.receivedSamples-capture.acceptedSamples);
+        session.lastPacketAt=session.timeline?.now();
         session.queue.push({type:"audio",body:data,
-          enqueuedMs:session.timeline?.now(),sampleEndMs:capture.receivedSamples/16});
+          contextMs:Number.isFinite(context.currentTime-contextStart) ? Math.round((context.currentTime-contextStart)*1000) : null,
+          pendingPackets:Math.ceil((capture.receivedSamples-capture.acceptedSamples)/(session.windowSamples/3)),
+          enqueuedMs:session.lastPacketAt,sampleEndMs:capture.receivedSamples/16});
         if(session.queue.filter(item=>item.type==="audio").length>MAX_QUEUE_PACKETS)
           void this.fail(session,"FunASR处理速度低于录音速度，跟读已停止。");
         else void this.drain(session).catch(error=>this.fail(session,error.message));
@@ -376,11 +444,13 @@ export class SpeechFollower {
           headers:{"Content-Type":"application/json"},signal:session.abort.signal,
           body:JSON.stringify({lineIndex:item.index})
         });
+        session.timeline?.continuity?.manual(true,session.seq,item.index,session.timeline.now());
         session.displayIndex=item.index;
         session.seekPending--;
         if(!session.seekPending)session.requestedIndex=null;
       } else {
         const options={body:item.body,headers:{"Content-Type":"application/octet-stream"},signal:session.abort.signal};
+        if(session.timeline) options.priority="high";
         const url="/api/speech/"+session.id+"/audio?seq="+session.seq+(session.phone15?"&view=m15":"");
         let attempt=1;
         item.sentMs=session.timeline?.now();
@@ -403,6 +473,9 @@ export class SpeechFollower {
         sample.cursor=session.readingProgress?.value?.cursor ?? null;
         sample.guide=session.displayIndex;
         sample.suppressed=Boolean(session.stopping || session.seekPending);
+        sample.live=Boolean(result.voiceActive ?? (result.controller?.speech_active && result.window_rms>=.006));
+        this.checkRepair(session,sample,result);
+        session.timeline.continuity?.record(sample,result.followAction,session.readingProgress?.value?.reset);
       }
       if(item.type==="audio" && this.session===session) {
         const progress=session.readingProgress?.value;
@@ -436,6 +509,7 @@ export class SpeechFollower {
     if(discard)session.abort.abort();
     if(session.stopPromise)return session.stopPromise;
     if(session.timeline) session.timeline.stopRequestMs=session.timeline.now();
+    this.resetRepair(session);
     session.stopping=true;
     if(this.session===session)this.running=false;
     if(session.ended)session.track.removeEventListener("ended",session.ended);

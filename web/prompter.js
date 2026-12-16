@@ -152,7 +152,17 @@ export class Prompter {
     Object.assign(this.measureLine.style, {position:'fixed', left:'-100000px', top:'0',
       visibility:'hidden', pointerEvents:'none', width:'max-content', margin:'0', padding:'0',
       whiteSpace:'pre', overflowWrap:'normal'});
-    this.screen.append(this.window,this.empty,this.fullbar,this.measureLine);
+    this.repairNote=make('span','repair-note');
+    this.repairNote.setAttribute('role','status');
+    this.repairNote.setAttribute('aria-live','polite');
+    this.repairNote.hidden=true;
+    this.screen.append(this.window,this.empty,this.fullbar,this.measureLine,this.repairNote);
+    this.reel.addEventListener('pointerdown',event=>{
+      this.repairDown=this.repairEnabled && event.isPrimary!==false
+        ? {line:event.target.closest?.('.js-prompt-line'),x:event.clientX,y:event.clientY,at:performance.now()} : null;
+    });
+    this.reel.addEventListener('pointercancel',()=>{this.repairDown=null;});
+    this.reel.addEventListener('click',event=>this.tapRepair(event));
     this.host.replaceChildren(this.screen);
     this.resize = new ResizeObserver(() => this.refreshLayout());
     this.resize.observe(this.window);
@@ -407,7 +417,7 @@ export class Prompter {
     this.guideRawAnchor = this.rawStarts[this.index] || 0;
     this.phase = 0;
     this.finished = false;
-    if (!preserveReading) { this.cancelPaint(); this.readingProgress = null; this.seekRevision++; }
+    if (!preserveReading) { this.setRepair(false); this.cancelPaint(); this.readingProgress = null; this.seekRevision++; }
     this.cancelClock();
     if (this.playing && this.options.mode === 'auto') this.runClock();
     this.render(smooth, preserveReading);
@@ -515,7 +525,8 @@ export class Prompter {
     if (!this.rowView?.enabled && this.paintTimer != null) this.cancelPaint();
     const progress = this.options.mode === 'speech' ? this.readingProgress : null;
     const trace = this.onVisual && this.rowView?.enabled && progress && this.playing;
-    let last = -1;
+    let last = -1, newLetters = 0;
+    const comparable = trace && !progress.reset && this.tracedEpoch === progress.epoch;
     for (const line of this.reel.children) {
       const row = line.cueIndex;
       const count = progress ? (row < progress.line_index ? line.children.length :
@@ -531,7 +542,10 @@ export class Prompter {
         const read = i < count && raw < (this.paintLimit ?? Infinity) && !gap &&
           !skipped?.some(item => i >= item.start && i < item.end);
         character.classList.toggle('is-read',read);
-        if (trace && read) last = raw;
+        if (trace && read) {
+          last = raw;
+          if (comparable && raw >= this.tracedEnd && /[\p{L}\p{N}]/u.test(character.textContent)) newLetters++;
+        }
         // Read evidence has one color. No unspoken character is highlighted.
       }
     }
@@ -539,7 +553,7 @@ export class Prompter {
     if (trace && (this.tracedEnd !== last+1 || this.tracedEpoch !== progress.epoch)) {
       this.tracedEpoch = progress.epoch;
       this.tracedEnd = last+1;
-      this.onVisual('paint', this.paintSeq, this.tracedEnd, progress.cursor);
+      this.onVisual('paint', this.paintSeq, this.tracedEnd, progress.cursor, newLetters);
     } else if (!trace) this.tracedEpoch = null;
   }
 
@@ -563,7 +577,38 @@ export class Prompter {
     this.cancelClock();
   }
 
+  setRepair(active,repeat=false) {
+    active=Boolean(active && this.rowView?.enabled && this.playing && this.options.mode==='speech');
+    if(!this.repairNote)return;
+    if(active===Boolean(this.repairEnabled)) {
+      if(active && repeat)this.repairNote.textContent='正在重读，点行回读';
+      return;
+    }
+    this.repairEnabled=active;
+    this.repairDown=null;
+    this.screen.classList.toggle('follow-repair',active);
+    this.host?.closest?.('#promptBox')?.classList.toggle('repair-targets',active);
+    this.repairNote.hidden=!active;
+    this.repairNote.textContent=active?'跟读定位中，点行接读':'';
+  }
+
+  tapRepair(event) {
+    const down=this.repairDown;
+    this.repairDown=null;
+    if(!this.repairEnabled || !this.rowView?.enabled || !this.playing ||
+       this.options.mode!=='speech' || event.detail>1 || event.defaultPrevented)return;
+    const line=event.target.closest?.('.js-prompt-line');
+    if(!line || line.parentElement!==this.reel || !Number.isInteger(line.cueIndex) ||
+       line.cueIndex<0 || line.cueIndex>=this.lines.length)return;
+    if((event.detail>0 && !down && globalThis.PointerEvent) ||
+       (down && (down.line!==line || performance.now()-down.at>650 ||
+        Math.hypot(event.clientX-down.x,event.clientY-down.y)>12)))return;
+    this.setRepair(false);
+    this.seek(line.cueIndex,false);
+  }
+
   halt() {
+    this.setRepair(false);
     this.cancelPaint();
     this.pauseClock();
     this.playing = false;

@@ -81,6 +81,12 @@ def phone_response(packet):
               "presentation", "inference_update", "capture_time_sec", "endpoint", "final",
               "inference_ms", "inference_wait_seconds", "timing", "text_mode")
     result = {key: packet[key] for key in fields if key in packet}
+    if packet.get("asr_delta"):
+        trace = (packet.get("follow_recovery") or {}).get("m16") or {}
+        if trace.get("reason") in {"recent_phrase_repeat","unique_reread","verified_live_anchor","unique_forward","verified_after_repeat"}:
+            result["followAction"] = trace["reason"]
+        result["voiceActive"] = bool((packet.get("controller") or {}).get("speech_active")
+                                     and (packet.get("window_rms") or 0) >= .006)
     if (packet.get("presentation") or {}).get("action") == "grant":
         # Existing grant verifiers require the original cue, event and proof.
         for key in ("asr_events", "controller", "controller_tick", "controller_evidence_suppressed",

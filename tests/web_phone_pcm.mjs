@@ -93,12 +93,14 @@ for(const compact of [false,true]){
     if(url.endsWith('/start')){
       const {capture}=JSON.parse(opts.body);
       assert.equal(capture.compactRows,compact);
-      assert.equal(capture.followRevision,compact?15:12);
+      assert.equal(capture.followRevision,compact?16:12);
+      assert.equal(capture.requestedWindowMs,compact?600:undefined);
       assert.equal(capture.trackSettings.sampleRate,48000);
       assert.equal(capture.contextSampleRate,16000);
       return Response.json({id:'private-id'});
     }
     if(url.endsWith('/stop'))return Response.json({final:true});
+    assert.equal(opts.priority,compact?'high':undefined);
     return Response.json({seq:0,display_line_index:0});
   };
   const f=new SpeechFollower();

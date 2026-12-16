@@ -35,7 +35,7 @@ class Stream:
                      session_id='demo', seek_count=0)
         p = dict(seq=self.seq, presentation=frame, reading_progress=base, controller_tick=True, final=False,
                  capture_time_sec=now, asr_events=[e], asr_delta=delta, window_rms=rms, matcher_advanced=changed,
-                 reading_cursor=self.pos, recognition_pos=self.pos if hi is None else hi, endpoint=endpoint,
+                 reading_cursor=self.pos, reading_advanced=changed, recognition_pos=self.pos if hi is None else hi, endpoint=endpoint,
                  controller_evidence_suppressed=endpoint, controller=dict(speech_active=active, fresh_match=False),
                  candidate={'start':self.pos}, follow_recovery={'following_local':local})
         self.mobile.publish(p, SimpleNamespace(numeric_conflicts=['number'] if conflict else []))
@@ -52,7 +52,7 @@ class TestPrecision(unittest.TestCase):
     def test_opt_in_and_clean_reset(self):
         rows = ['设备检验。', '质量追溯。']
         for rev, compact, expected in [(13, True, MobilePrecision), (12, True, MobileFollow),
-                                       (13, False, type(None)), (16, True, type(None))]:
+                                       (13, False, type(None)), (17, True, type(None))]:
             session = Session(rows, 0, dict(numericPaintVersion=1, followRevision=rev, compactRows=compact),
                               alignment_lines=rows)
             session.reset_alignment(0)

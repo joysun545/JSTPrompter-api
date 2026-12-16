@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import {SpeechFollower} from '../web/speech.js';
+import {StudioMedia} from '../web/media.js';
+
+const f=new SpeechFollower();
+const cap={receivedSamples:3200,acceptedSamples:0};
+let clock=10, done;
+const timeline={video:{deferred:0,waitMs:0,bytes:0,chunks:0,longestUploadMs:0},now:()=>clock};
+f.session={windowSamples:9600,timeline,audioCapture:cap,lastPacketAt:0,
+  drainPromise:new Promise(r=>done=r)};
+const media={current:()=>true,beforeVideoChunk:n=>f.videoSlot(n)};
+const video={id:'qa',sent:0,phase:'recording',saveAbort:new AbortController(),pieces:[new Blob(['a'])]};
+const send=()=>StudioMedia.prototype.sendChunks.call(media,video);
+const sent=[];
+globalThis.fetch=async(url,opts)=>{
+  sent.push([url.split('/').at(-1),opts.priority]);clock+=70;
+  return Response.json({ok:true});
+};
+const stream=send();
+await Promise.resolve();
+assert.equal(sent.length,0);
+cap.acceptedSamples=3200;clock+=55;done();
+await stream;
+assert.deepEqual(sent,[['0','low']]);
+assert.deepEqual(timeline.video,{deferred:1,waitMs:55,bytes:1,chunks:1,longestUploadMs:70});
+cap.receivedSamples+=3200;f.session.drainPromise=new Promise(()=>{});
+video.pieces.push(new Blob(['bb']));
+const begin=performance.now();
+await send();
+assert.ok(performance.now()-begin>=100 && performance.now()-begin<1000);
+assert.equal(sent.length,2);
+await f.videoSlot(2);
+assert.equal(timeline.video.deferred,2);
+video.pieces.push(new Blob(['c']));video.phase='saving';
+await send();
+assert.deepEqual(sent.at(-1),['2',undefined]);
+assert.equal(timeline.video.deferred,2);
+f.session.stopping=true;
+assert.equal(await f.videoSlot(1),null);
+f.session={};
+assert.equal(await f.videoSlot(1),null);
+console.log('PASS audio first, bounded wait, ordered video delivery, direct save and desktop');

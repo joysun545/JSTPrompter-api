@@ -403,3 +403,25 @@ body.phone {
 @media (prefers-reduced-motion: reduce) {
   .phone .js-prompt-mover { transition-duration: 0ms !important; }
 }
+
+/* Reuse the central status strip. Never resize the locked rows or cover controls. */
+.repair-note { display: none; }
+.phone .follow-repair .repair-note:not([hidden]) {
+  display: block; position: absolute; z-index: 5; pointer-events: none;
+  bottom: 0; left: 50%; transform: translateX(-50%); padding: 1px 3px;
+  background: #292312; color: #ffdf8d; border-radius: 4px; white-space: nowrap;
+  font: 600 clamp(10px,3.1vw,12px)/20px system-ui, sans-serif;
+}
+.phone #stage:is(:fullscreen, .page-full) .follow-repair .repair-note:not([hidden]) {
+  bottom: var(--controls-height); padding: 0; border-radius: 0;
+  left: calc(82px + var(--left)); right: calc(82px + var(--right)); text-align: center; z-index: 11;
+  line-height: var(--readout); font-size: clamp(10px,3.3vw,13px); transform: none;
+}
+.phone #stage:is(:fullscreen, .page-full) .follow-repair .js-prompt-fullpos { color: transparent; }
+.phone .follow-repair .js-prompt-reel .js-prompt-line {
+  cursor: pointer; pointer-events: auto; touch-action: manipulation;
+  -webkit-user-select: none; user-select: none;
+}
+/* The 34px handle normally overlaps the first row in the small preview. */
+.phone #promptBox.repair-targets :is(#drag, #resize) { pointer-events: none; opacity: 0; }
+.phone #promptBox.repair-targets ~ #speechLine { visibility: hidden; }

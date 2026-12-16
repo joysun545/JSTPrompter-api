@@ -857,8 +857,18 @@ export class StudioMedia {
     while (session.sent < session.pieces.length) {
       if (session.finished || !this.current(session.generation)) throw lifecycleError();
       const index = session.sent;
+      const slot = session.phase === 'recording' && this.beforeVideoChunk
+        ? await this.beforeVideoChunk(session.pieces.length - index) : null;
+      if (session.finished || !this.current(session.generation)) throw lifecycleError();
+      const started = slot?.now();
       await request('/api/recordings/' + encodeURIComponent(session.id) + '/chunks/' + index,
-        {method: 'PUT', headers: {'Content-Type': 'application/octet-stream'}, body: session.pieces[index], signal: session.saveAbort.signal});
+        {method: 'PUT', headers: {'Content-Type': 'application/octet-stream'}, body: session.pieces[index],
+         ...(slot && session.phase === 'recording' ? {priority:'low'} : {}), signal: session.saveAbort.signal});
+      if (slot) {
+        slot.video.chunks++;
+        slot.video.bytes += session.pieces[index].size || 0;
+        slot.video.longestUploadMs = Math.max(slot.video.longestUploadMs, Math.round(slot.now()-started));
+      }
       session.sent++;
     }
   }
