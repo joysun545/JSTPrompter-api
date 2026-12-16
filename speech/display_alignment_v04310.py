@@ -182,7 +182,7 @@ class ResumeRowProjection(ResumePresentationProjection):
                 or row['numeric_conflicts'] or row['ambiguous']
                 or n not in (2,3) or pos >= m.ends[self._visible+1]
                 or offer['public_id'][3]-pending['event_id'][3] != 3
-                or not math.isclose(now-pending['time'], WINDOW_SEC, abs_tol=1e-6)
+                or not math.isclose(now-pending['time'], getattr(bridge, 'window_seconds', WINDOW_SEC), abs_tol=1e-6)
                 or offer['raw'] != pending['raw']+event['asr_delta']
                 or offer['query_span'] != [len(pending['text']), len(pending['text'])+n]
                 or offer['canonical'] != pending['text']+m.script[end:pos]
@@ -246,7 +246,7 @@ class ResumeRowProjection(ResumePresentationProjection):
             if (not scope or rms is None or not math.isfinite(rms)
                     or rms <= bridge.controller.prediction_min_rms):
                 return base
-            if pending and (scope != pending['scope'] or not 0 < now-pending['time'] <= WINDOW_SEC+1e-6):
+            if pending and (scope != pending['scope'] or not 0 < now-pending['time'] <= getattr(bridge, 'window_seconds', WINDOW_SEC)+1e-6):
                 return base
             if event is None:
                 if (pending and legacy_cue.resume_guard and legacy_cue.resume_confirmation_count == 1

@@ -32,6 +32,8 @@ class MobilePrecision(MobileFollow):
         super().__init__(layout, start_index)
         self.voiced = deque(maxlen=6)
         self.brands = PhoneBrands(layout, self.raw_script)
+        self.window_samples = 9600
+        self.window_seconds = .6
         self.generation = 0
         self.preview = None
         self.boundary = None
@@ -51,10 +53,10 @@ class MobilePrecision(MobileFollow):
         owner = _public(event.get('event_id'), bridge.progress_epoch_prefix, 'window')
         previous, _, time = self.voiced[-1]
         if (not owner or owner[:2] != previous[:2] or owner[2] != previous[2]+3
-                or abs(now-time-.6) > 1e-5 or event.get('capture_time_sec') != now
+                or abs(now-time-self.window_seconds) > 1e-5 or event.get('capture_time_sec') != now
                 or event.get('kind') != 'window' or event.get('is_final') is not False
-                or event.get('padding_samples') != 0 or event.get('captured_samples') != 9600
-                or event.get('input_samples') != 9600 or event.get('text_mode','delta') != 'delta'
+                or event.get('padding_samples') != 0 or event.get('captured_samples') != self.window_samples
+                or event.get('input_samples') != self.window_samples or event.get('text_mode','delta') != 'delta'
                 or not .006 <= event.get('window_rms',0) <= 1 or not bridge.controller.speech_active):
             return None
         start = layout.starts[row]
@@ -121,7 +123,7 @@ class MobilePrecision(MobileFollow):
         owner = _identity(packet, e)
         if (len(events) != 1 or not owner or owner[3] != 'window' or owner[1] != self.generation
                 or e['padding_samples']
-                or e['captured_samples'] != 9600 or e['input_samples'] != 9600
+                or e['captured_samples'] != self.window_samples or e['input_samples'] != self.window_samples
                 or not .007 <= e['window_rms'] <= 1 or e['window_rms'] != packet['window_rms']
                 or e['capture_time_sec'] != packet['capture_time_sec']
                 or e['asr_delta'] != packet['asr_delta'] or not e['transcript'].endswith(e['asr_delta'])
@@ -136,7 +138,7 @@ class MobilePrecision(MobileFollow):
         if self.voiced:
             old, _, time = self.voiced[-1]
             if (owner[:2] != old[:2] or owner[2] != old[2]+3
-                    or abs(e['capture_time_sec']-time-.6) > 1e-5):
+                    or abs(e['capture_time_sec']-time-self.window_seconds) > 1e-5):
                 self.voiced.clear()
         self.voiced.append((owner, e['asr_delta'][-32:], e['capture_time_sec']))
         return e

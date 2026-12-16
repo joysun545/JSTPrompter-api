@@ -75,6 +75,20 @@ def make_service(diagnostics_dir=None):
     )
 
 
+def phone_response(packet):
+    """Keep all validation inputs. Verbose snapshots stay in the export."""
+    fields = ("seq", "display_line_index", "asr_delta", "reading_progress", "reading_cursor",
+              "presentation", "inference_update", "capture_time_sec", "endpoint", "final",
+              "inference_ms", "inference_wait_seconds", "timing", "text_mode")
+    result = {key: packet[key] for key in fields if key in packet}
+    if (packet.get("presentation") or {}).get("action") == "grant":
+        # Existing grant verifiers require the original cue, event and proof.
+        for key in ("asr_events", "controller", "controller_tick", "controller_evidence_suppressed",
+                    "audio_rms", "window_rms", "follow_recovery"):
+            result[key] = packet[key]
+    return result
+
+
 class StudioServer(ThreadingHTTPServer):
     # One process owns the streaming model and in-memory recognition sequences.
     # Finish already accepted video writes during a controlled shutdown.
@@ -392,8 +406,11 @@ class Handler(BaseHTTPRequestHandler):
         if match and m == "POST":
             if match[2] == "stop":
                 return self.reply(s.funasr.stop(match[1], workspace=folder))
-            return self.reply(s.funasr.audio(match[1], int(q.get("seq", ["-1"])[0]),
-                                             self.body(65536), workspace=folder))
+            packet = s.funasr.audio(match[1], int(q.get("seq", ["-1"])[0]),
+                                    self.body(65536), workspace=folder)
+            if q.get("view") == ["m15"]:
+                return self.reply(phone_response(packet), allow_gzip=True)
+            return self.reply(packet)
         match = re.fullmatch(r"/api/speech/([a-zA-Z0-9_-]{1,128})/seek", p)
         if match and m == "POST":
             return self.reply(s.funasr.seek(match[1], self.payload().get("lineIndex"), workspace=folder))

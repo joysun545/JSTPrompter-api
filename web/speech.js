@@ -17,6 +17,44 @@ const explanations = {
 
 // Keep only bounded metadata. In particular, never copy a URL, a speech session
 // ID, an exception string, a transcript or the response body into this trace.
+class PhoneTimeline {
+  constructor(start) {
+    this.start = start;
+    this.originUnixMs = Date.now();
+    this.packets = [];
+    this.visual = [];
+    this.dropped = {packets:0,visual:0};
+  }
+  now() { return Math.round((performance.now() - this.start)*10)/10; }
+  add(key, value) {
+    const list = this[key];
+    const limit = key==='packets' ? 2400 : 4800;
+    if (list.length >= limit) {
+      list.splice(0,128);
+      this.dropped[key] += 128;
+    }
+    list.push(value);
+  }
+  snapshot() {
+    return {schema:1,originUnixMs:this.originUnixMs,stopRequestMs:this.stopRequestMs,
+      dropped:{...this.dropped},packets:this.packets.slice(),visual:this.visual.slice()};
+  }
+  response(item,result,attempt) {
+    const receiveMs = this.now();
+    const ms = v => Number.isFinite(v) && v>=0 ? Math.round(v*1000)/1000 : null;
+    const row = {seq:result.seq, sampleEndMs:item.sampleEndMs, enqueuedMs:item.enqueuedMs,
+      sentMs:item.sentMs, receiveMs, attempt,
+      queueMs:ms(item.sentMs-item.enqueuedMs), roundTripMs:ms(receiveMs-item.sentMs),
+      serviceMs:ms(result.timing?.serviceMs), inferenceMs:ms(result.inference_ms),
+      modelWaitMs:ms(result.inference_wait_seconds*1000),
+      alignmentMs:ms(result.timing?.alignmentMs), projectionMs:ms(result.timing?.projectionMs),
+      deltaChars:typeof result.asr_delta==='string' ? Array.from(result.asr_delta).length : 0,
+      endpoint:result.endpoint===true};
+    this.add('packets', row);
+    return row;
+  }
+}
+
 class SpeechTransport {
   constructor() {
     this.events=[];
@@ -28,6 +66,7 @@ class SpeechTransport {
   diagnostics() {
     return {instance:this.instance,instanceChanges:this.instanceChanges.slice(),
       lastAudio:this.lastAudio,events:this.events.slice(),
+      ...(this.timeline ? {phoneTimeline:this.timeline.snapshot()} : {}),
       ...(this.audioCapture ? {audioCapture:{...this.audioCapture}} : {})};
   }
 
@@ -164,7 +203,8 @@ export class SpeechFollower {
       const started=await this.transport.request("start","/api/speech/start", {
         headers: {"Content-Type":"application/json"},signal:session.abort.signal,
         body: JSON.stringify({lines,startIndex,...(Array.isArray(alignmentLines)?{alignmentLines}:{}),capture:{
-          numericPaintVersion:1, followRevision:compact ? 14 : 12,
+          numericPaintVersion:1, followRevision:compact ? 15 : 12,
+          ...(compact ? {requestedWindowMs:480} : {}),
           compactRows:compact,
           contextSampleRate:context.sampleRate,trackLabel:track.label || "",
           trackSettings:Object.fromEntries(Object.entries(track.getSettings?.() || {}).filter(
@@ -172,6 +212,9 @@ export class SpeechFollower {
         }})
       });
       session.id=started.id;
+      session.phone15=compact;
+      session.windowSamples=compact && started.inferenceWindowMs===480 &&
+        started.packetMs===160 && started.maxPacketSamples===2560 ? 7680 : 9600;
       if (generation!==this.generation || this.session!==session) {
         await this.closeRemote(session);
         return;
@@ -179,14 +222,15 @@ export class SpeechFollower {
       session.source=context.createMediaStreamSource(new MediaStream([track]));
       session.node=new AudioWorkletNode(context,"joysun-pcm",{
         numberOfInputs:1,numberOfOutputs:1,channelCountMode:"explicit",channelCount:1,
-        processorOptions:{compact}
+        processorOptions:{compact, packetSamples:session.windowSamples/3}
       });
       // Local, bounded counters only. Neither samples nor device labels go in this trace.
       const capture=this.transport.audioCapture=session.audioCapture={
-        adaptive:compact,rate:context.sampleRate,receivedSamples:0,acceptedSamples:0,
+        adaptive:compact,rate:context.sampleRate,windowMs:session.windowSamples/16,receivedSamples:0,acceptedSamples:0,
         maxPendingSamples:0,flushed:false
       };
       const startedAt=performance.now(), contextStart=context.currentTime;
+      this.transport.timeline=session.timeline=compact ? new PhoneTimeline(startedAt) : null;
       session.node.port.onmessage=({data})=>{
         if(this.session!==session || session.abort.signal.aborted)return;
         if(data?.type==="flushed" || data?.type==="levels") {
@@ -209,7 +253,8 @@ export class SpeechFollower {
         capture.receivedSamples+=data.byteLength/2;
         capture.maxPendingSamples=Math.max(capture.maxPendingSamples,
           capture.receivedSamples-capture.acceptedSamples);
-        session.queue.push({type:"audio",body:data});
+        session.queue.push({type:"audio",body:data,
+          enqueuedMs:session.timeline?.now(),sampleEndMs:capture.receivedSamples/16});
         if(session.queue.filter(item=>item.type==="audio").length>MAX_QUEUE_PACKETS)
           void this.fail(session,"FunASR处理速度低于录音速度，跟读已停止。");
         else void this.drain(session).catch(error=>this.fail(session,error.message));
@@ -325,7 +370,7 @@ export class SpeechFollower {
   async drainQueue(session) {
     while(session.queue.length && !session.abort.signal.aborted) {
       const item=session.queue.shift();
-      let result;
+      let result, sample;
       if(item.type==="seek") {
         result=await this.transport.request("seek","/api/speech/"+session.id+"/seek",{
           headers:{"Content-Type":"application/json"},signal:session.abort.signal,
@@ -336,17 +381,29 @@ export class SpeechFollower {
         if(!session.seekPending)session.requestedIndex=null;
       } else {
         const options={body:item.body,headers:{"Content-Type":"application/octet-stream"},signal:session.abort.signal};
-        const url="/api/speech/"+session.id+"/audio?seq="+session.seq;
+        const url="/api/speech/"+session.id+"/audio?seq="+session.seq+(session.phone15?"&view=m15":"");
+        let attempt=1;
+        item.sentMs=session.timeline?.now();
         try { result=await this.transport.request("audio",url,options,session.seq); }
         catch(error) {
           if(!(error instanceof TypeError)||session.abort.signal.aborted)throw error;
           // The server replays an already accepted sequence without inference.
+          attempt=2;
           result=await this.transport.request("audio",url,options,session.seq,2);
         }
+        sample=session.timeline?.response(item,result,attempt);
         if(session.audioCapture) session.audioCapture.acceptedSamples+=item.body.byteLength/2;
         session.seq++;
       }
-      this.deliver(session,result);
+      session.deliveringSeq = sample?.seq;
+      try { this.deliver(session,result); }
+      finally { session.deliveringSeq = null; }
+      if(sample) {
+        sample.dispatchedMs=session.timeline.now();
+        sample.cursor=session.readingProgress?.value?.cursor ?? null;
+        sample.guide=session.displayIndex;
+        sample.suppressed=Boolean(session.stopping || session.seekPending);
+      }
       if(item.type==="audio" && this.session===session) {
         const progress=session.readingProgress?.value;
         Object.assign(this.transport.lastAudio,{displayIndex:session.displayIndex,
@@ -378,6 +435,7 @@ export class SpeechFollower {
   stopSession(session,discard=false) {
     if(discard)session.abort.abort();
     if(session.stopPromise)return session.stopPromise;
+    if(session.timeline) session.timeline.stopRequestMs=session.timeline.now();
     session.stopping=true;
     if(this.session===session)this.running=false;
     if(session.ended)session.track.removeEventListener("ended",session.ended);

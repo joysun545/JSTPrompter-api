@@ -1,10 +1,11 @@
 // Mono 16 kHz PCM16. The ASR branch alone uses the existing 200 ms packet
-// as its analysis window. The shared camera/recorder track is never modified.
+// or negotiated 160 ms analysis window. The shared camera/recorder track is never modified.
 class PromptPCM extends AudioWorkletProcessor {
   constructor(options) {
     super();
     this.adaptive = options?.processorOptions?.compact === true;
-    this.packet = new Int16Array(3200);
+    this.size = this.adaptive && options.processorOptions.packetSamples === 2560 ? 2560 : 3200;
+    this.packet = new Int16Array(this.size);
     this.count = 0;
     this.active = true;
     this.noise = .0006;
@@ -87,9 +88,9 @@ class PromptPCM extends AudioWorkletProcessor {
       const v=mono[i];
       if(v>1 || v< -1) this.stats.clippedSamples++;
       this.packet[this.count++]=Math.round(Math.max(-1,Math.min(1,v))*(v<0?32768:32767));
-      if(this.count===3200) {
+      if(this.count===this.size) {
         this.send(this.packet);
-        this.packet=new Int16Array(3200);
+        this.packet=new Int16Array(this.size);
       }
     }
     return true;

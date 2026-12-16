@@ -105,9 +105,9 @@ class ServerTests(unittest.TestCase):
         self.assertIn("revision: '" + version + "'", self.request('/mobile.js').decode())
         self.assertNotIn(label, page.split('id="stage"',1)[1])
 
-    def test_m14_entry_and_assets(self):
+    def test_m15_entry_and_assets(self):
         page = self.request("/").decode()
-        self.assertIn('data-ui-revision="M1.4"', page)
+        self.assertIn('data-ui-revision="M1.5"', page)
         self.assertIn('viewport-fit=cover', page)
         self.assertIn('href="/mobile.css"', page)
         for name in ("exportDiagnostics", "record", "preview", "prompt", "play",

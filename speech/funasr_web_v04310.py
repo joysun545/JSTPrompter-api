@@ -9,6 +9,7 @@ import hashlib
 import importlib.metadata
 import importlib.util
 import json
+import os
 from pathlib import Path
 import secrets
 import sys
@@ -37,6 +38,7 @@ from speech.continuation_paint import ContinuationPaint
 from speech.mobile_follow import MobileFollow
 from speech.mobile_precision import MobilePrecision
 from speech.mobile_continuity import MobileContinuity
+from speech.mobile_recovery import MobileRecovery
 from speech_lab.alignment.text_alignment_engine_v21 import normalize
 from speech.cue_controller_v0423 import ShortEvidenceCueControllerV0423
 
@@ -72,16 +74,16 @@ def _cpu_model(**params):
     return model
 
 
-def pipeline_config():
+def pipeline_config(fast=False):
     """Shared configuration for inference and authenticated diagnostics."""
     return {"model": MODEL, "device": "cpu", "sample_rate": SAMPLE_RATE,
-            "packet_samples": PACKET_SAMPLES, "inference_samples": INFERENCE_SAMPLES,
-            "chunk_size": list(CHUNK_SIZE), "encoder_chunk_look_back": 4,
+            "packet_samples": 2560 if fast else PACKET_SAMPLES, "inference_samples": 7680 if fast else INFERENCE_SAMPLES,
+            "chunk_size": [0, 8, 4] if fast else list(CHUNK_SIZE), "encoder_chunk_look_back": 4,
             "decoder_chunk_look_back": 1, "batch_size": 1}
 
 
-def inference_parameters():
-    config = pipeline_config()
+def inference_parameters(fast=False):
+    config = pipeline_config(fast)
     return {key: config[key] for key in (
         "chunk_size", "encoder_chunk_look_back", "decoder_chunk_look_back", "batch_size")}
 
@@ -107,7 +109,7 @@ def runtime_info():
 
 
 class Session:
-    def __init__(self, lines, start_index, capture=None, alignment_lines=None, *,
+    def __init__(self, lines, start_index, capture=None, alignment_lines=None, *, fast_allowed=False,
                  presentation_active=True, terminal_paint_active=True,
                  resume_handoff_active=True, complete_row_active=True, lexical_paint_active=True, tail_paint_active=True,
                  numeric_paint_active=True, numeric_recovery_active=True, cue_rhythm_active=True,
@@ -138,6 +140,11 @@ class Session:
         self.lines = list(lines)
         self.alignment_lines = list(alignment_lines) if alignment_lines is not None else None
         self.capture = dict(capture) if capture is not None else None
+        self.fast = bool(self.presentation_active and self.alignment_lines is not None and self.capture
+                         and self.capture.get("compactRows") is True and self.capture.get("followRevision") == 15
+                         and self.capture.get("numericPaintVersion") == 1
+                         and self.capture.get("requestedWindowMs") == 480 and fast_allowed)
+        self.profile = pipeline_config(self.fast)
         self.lock = threading.RLock()
         self.seq = 0
         self.last_result = None
@@ -203,13 +210,17 @@ class Session:
                 progress_epoch_prefix=f"{self.id}:{self.seek_count}")
         self.mobile_follow = None
         if (modern and self.presentation_active and self.alignment_lines is not None
-                and self.capture.get("followRevision") in (12, 13, 14) and self.capture.get("compactRows") is True):
-            cls = {12: MobileFollow, 13: MobilePrecision, 14: MobileContinuity}[self.capture["followRevision"]]
+                and self.capture.get("followRevision") in (12, 13, 14, 15) and self.capture.get("compactRows") is True):
+            cls = {12: MobileFollow, 13: MobilePrecision, 14: MobileContinuity, 15: MobileRecovery}[self.capture["followRevision"]]
             self.mobile_follow = cls(self.matcher.layout, index)
-            if cls is MobileContinuity:
+            if isinstance(self.mobile_follow, MobileContinuity):
                 self.mobile_follow.ending.enabled = self.terminal_paint_active
             if isinstance(self.mobile_follow, MobilePrecision):
                 self.mobile_follow.generation = self.cache_generation
+                self.mobile_follow.window_samples = self.profile["inference_samples"]
+                self.mobile_follow.window_seconds = self.mobile_follow.window_samples / SAMPLE_RATE
+                self.mobile_follow.brands.window_seconds = self.mobile_follow.window_seconds
+                self.follow_bridge.window_seconds = self.mobile_follow.window_seconds
                 self.follow_bridge.phone_precision = self.mobile_follow
         self.display_line_index = index
         self.preparing_line_index = None
@@ -254,6 +265,7 @@ class FunASRWebService:
         self.completed = OrderedDict()
         self.closed = False
         self.loading = False
+        self.short_window = None
         self.load_error = None
         self.diagnostics_dir = Path(diagnostics_dir) if diagnostics_dir is not None else None
         self.runtime = runtime_info()
@@ -288,6 +300,7 @@ class FunASRWebService:
                     "dependency_error": NUMPY_IMPORT_ERROR,
                     "message": message,
                     "sampleRate": SAMPLE_RATE, "packetMs": 200, "inferenceWindowMs": 600,
+                    "phoneWindowMs": None if self.short_window is None else (480 if self.short_window else 600),
                     "pipeline": pipeline_config(), "endpointSilenceMs": 1200,
                     "presentationEnabled": self.presentation_active,
                     "terminalPaintEnabled": self.terminal_paint_active,
@@ -314,6 +327,28 @@ class FunASRWebService:
                     "lexicalPaintEnabled": self.presentation_active and self.lexical_paint_active,
                     "completeRowHandoffEnabled": (self.presentation_active and self.resume_handoff_active
                                                   and self.complete_row_active)}
+
+    def _probe_short_window(self):
+        # Run only before publishing a freshly loaded production model. A
+        # discarded private cache isolates the synthetic input from all takes.
+        if os.environ.get("JOYSUN_PHONE_480", "0") != "1":
+            return False
+        try:
+            cache = {}
+            for n in range(5):
+                end = n == 4
+                start = time.perf_counter()
+                result = self._worker.submit(self.model.generate, input=np.zeros(
+                    6400 if end else 7680, dtype=np.float32), cache=cache, is_final=end,
+                    **inference_parameters(True)).result()
+                if (result and (not isinstance(result, list) or not isinstance(result[0], dict)
+                               or not isinstance(result[0].get("text", ""), str))):
+                    return False
+                if 1 <= n <= 3 and time.perf_counter()-start > .32:
+                    return False
+            return True
+        except Exception:
+            return False
 
     def prepare(self):
         """Load once, or raise a retryable 503 while another load is in progress.
@@ -354,6 +389,11 @@ class FunASRWebService:
                 if self.closed:
                     raise FunASRError(503, "FunASR 服务已关闭。")
                 self.model = model
+                if self.model_factory is None:
+                    self.short_window = self._probe_short_window()
+                else:
+                    # Synthetic/test factories do not implement arbitrary pre-roll.
+                    self.short_window = False
             return model
         except FunASRError:
             raise
@@ -404,6 +444,7 @@ class FunASRWebService:
         self._prune_inactive_sessions()
         self._load()
         session = Session(lines, start_index, capture=capture, alignment_lines=alignment_lines,
+                          fast_allowed=self.short_window is True,
                           presentation_active=self.presentation_active,
                           terminal_paint_active=self.terminal_paint_active, resume_handoff_active=self.resume_handoff_active,
                           complete_row_active=self.complete_row_active,
@@ -424,8 +465,9 @@ class FunASRWebService:
             if self.closed:
                 raise FunASRError(503, "FunASR 服务已关闭。")
             self.sessions[session.id] = session
-        return {"id": session.id, "sampleRate": SAMPLE_RATE, "packetMs": 200,
-                "maxPacketSamples": PACKET_SAMPLES, "inferenceWindowMs": 600,
+        return {"id": session.id, "sampleRate": SAMPLE_RATE, "packetMs": session.profile["packet_samples"] // 16,
+                "maxPacketSamples": session.profile["packet_samples"],
+                "inferenceWindowMs": session.profile["inference_samples"] // 16,
                 "startIndex": start_index, "text_mode": "delta", "version": VERSION, "api_version": VERSION,
                 "endpointSilenceMs": 1200,
                 "engine": "FunASR Streaming + Text Alignment V2.1 + P2.6"}
@@ -456,7 +498,7 @@ class FunASRWebService:
                     self.model.generate,
                     input=samples.astype(np.float32) / 32768.0,
                     cache=session.model_cache, is_final=final,
-                    **inference_parameters()).result()
+                    **inference_parameters(session.fast)).result()
                 duration = time.perf_counter() - started
             if not result:
                 text = ""
@@ -580,6 +622,8 @@ class FunASRWebService:
             "capture_time_sec", "server_elapsed_sec", "inference_ms")})
         if "presentation" in payload:
             row["presentation"] = deepcopy(payload["presentation"])
+        if "timing" in payload:
+            row["timing"] = payload["timing"].copy()
         row["event"] = event
         if payload["inference_update"]:
             row.update(asr_delta=payload["asr_delta"], transcript=payload["transcript"], alignment_transcript=payload["alignment_transcript"])
@@ -589,6 +633,7 @@ class FunASRWebService:
         """Run one ordered shared-model call and retain its raw delta identity."""
         captured_samples = int(samples.size) if captured_samples is None else captured_samples
         text, duration, waited = self._generate(session, samples, final=final)
+        align_start = time.perf_counter()
         session.inferred_samples += captured_samples
         session.unfinalized = not final
         native_id = (session.seek_count, session.cache_generation, seq, kind)
@@ -622,6 +667,8 @@ class FunASRWebService:
             event["controller_evidence_chars"] = getattr(matched, "controller_evidence_chars", 0)
             event["matcher_prefix_evidence"] = getattr(matched, "prefix_evidence", None)
             event["continuous_evidence"] = session.matcher.continuous_diagnostics()
+        if isinstance(session.mobile_follow, MobileRecovery):
+            event["alignment_ms"] = round((time.perf_counter()-align_start)*1000, 3)
         session.inference_events.append(event)
         return matched, event, duration, waited
 
@@ -630,7 +677,7 @@ class FunASRWebService:
         tail = session.pending
         real_samples = int(tail.size)
         if not real_samples:
-            tail = np.zeros(SAMPLE_RATE // 2, dtype="<i2")
+            tail = np.zeros(6400 if session.fast else SAMPLE_RATE // 2, dtype="<i2")
             session.flush_padding_samples += int(tail.size)
         result = self._infer_event(session, tail, seq, kind, final=True, captured_samples=real_samples)
         session.pending = np.empty(0, dtype="<i2")
@@ -645,6 +692,8 @@ class FunASRWebService:
                 or not body or len(body) % 2 or len(body) > PACKET_SAMPLES * 2):
             raise FunASRError(400, "需要最多200ms的16kHz单声道PCM16音频包。")
         session = self._session(sid, workspace)
+        if len(body) > session.profile["packet_samples"] * 2:
+            raise FunASRError(400, "音频包超过协商的采样数。")
         digest = hashlib.sha256(body).digest()
         with session.lock:
             self._active(session)
@@ -656,6 +705,7 @@ class FunASRWebService:
                 raise FunASRError(409, "重复音频包与已确认的内容不一致。")
             if seq != session.seq:
                 raise FunASRError(409, "音频包序号不连续，请重新开始跟读。")
+            audio_start = time.perf_counter()
             pcm = np.frombuffer(body, dtype="<i2").copy()
             session.audio_samples += pcm.size
             session.segment_samples += pcm.size
@@ -666,10 +716,11 @@ class FunASRWebService:
             session.pending = np.concatenate((session.pending, pcm))
             matched, duration, waited = None, 0.0, 0.0
             events = []
-            if session.pending.size >= INFERENCE_SAMPLES:
-                window = session.pending[:INFERENCE_SAMPLES]
+            stride = session.profile["inference_samples"]
+            if session.pending.size >= stride:
+                window = session.pending[:stride]
                 matched, event, duration, waited = self._infer_event(session, window, seq, "window")
-                session.pending = session.pending[INFERENCE_SAMPLES:].copy()
+                session.pending = session.pending[stride:].copy()
                 events.append(event)
             endpoint = bool(session.unfinalized and session.segment_had_speech
                             and session.low_rms_samples >= ENDPOINT_SILENCE_SAMPLES)
@@ -693,6 +744,7 @@ class FunASRWebService:
             # Buffering ticks supply exactly zero fresh matching evidence.
             # Late endpoint text is visible and aligned, but cannot authorize a
             # pause-time page turn or count as post-resume re-acquisition.
+            projection_start = time.perf_counter()
             cue = session.follow_bridge.update(
                 matched, now=session.audio_samples / SAMPLE_RATE, rms=rms,
                 inference_event=events[-1] if events else None, endpoint=endpoint)
@@ -714,11 +766,17 @@ class FunASRWebService:
             if events and "presentation" in payload:
                 events[-1]["presentation"] = deepcopy(payload["presentation"])
                 report = payload["follow_recovery"]
-                mobile = report.get("m14") or report.get("m13") or report.get("m12")
+                mobile = report.get("m15") or report.get("m14") or report.get("m13") or report.get("m12")
                 if mobile:
                     events[-1]["mobile_follow"] = {**mobile,
                         "progress": deepcopy(payload["reading_progress"])}
             session.seq += 1
+            if isinstance(session.mobile_follow, MobileRecovery):
+                done = time.perf_counter()
+                payload["timing"] = {
+                    "serviceMs": round((done-audio_start)*1000, 3),
+                    "alignmentMs": round(sum(e["alignment_ms"] for e in events), 3),
+                    "projectionMs": round((done-projection_start)*1000, 3)}
             session.last_digest, session.last_result = digest, payload
             self._record(session, payload)
             return payload
@@ -757,8 +815,8 @@ class FunASRWebService:
             directory.mkdir(parents=True, exist_ok=True)
             path = directory / f"V04310_{session.id}.json"
             document = {"version": VERSION, "api_version": VERSION, "runtime": self.runtime, "model": MODEL,
-                        "sample_rate": SAMPLE_RATE, "packet_samples": PACKET_SAMPLES,
-                        "inference_samples": INFERENCE_SAMPLES, "chunk_size": CHUNK_SIZE,
+                        "sample_rate": SAMPLE_RATE, "packet_samples": session.profile["packet_samples"],
+                        "inference_samples": session.profile["inference_samples"], "chunk_size": session.profile["chunk_size"],
                         "encoder_chunk_look_back": 4, "decoder_chunk_look_back": 1,
                         "text_mode": "delta", "lines": session.lines,
                         "alignment_lines": session.alignment_lines,
@@ -772,11 +830,16 @@ class FunASRWebService:
                         "alignment_transcript": session.matcher.transcript,
                         "normalization": "numeric_value_v1",
                         "follow_recovery": payload["follow_recovery"],
-                        "pipeline": pipeline_config(),
+                        "pipeline": session.profile,
                         "endpoint_silence_seconds": ENDPOINT_SILENCE_SECONDS,
                         "endpoint_count": session.endpoint_count,
                         "inference_events": session.inference_events,
                         "rows": session.rows}
+            if isinstance(session.mobile_follow, MobileRecovery) and session.last_result:
+                # Stop flush is diagnostic only. It may have different reading
+                # progress from the final audio reply (itself not proof of paint).
+                document["last_audio_reply"] = {k:session.last_result.get(k) for k in
+                    ("seq","capture_time_sec","reading_progress","display_line_index","timing")}
             tmp = path.with_suffix(".tmp")
             try:
                 # Keep the existing UTF-8 format without building a second

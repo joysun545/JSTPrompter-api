@@ -407,7 +407,7 @@ export class Prompter {
     this.guideRawAnchor = this.rawStarts[this.index] || 0;
     this.phase = 0;
     this.finished = false;
-    if (!preserveReading) { this.readingProgress = null; this.seekRevision++; }
+    if (!preserveReading) { this.cancelPaint(); this.readingProgress = null; this.seekRevision++; }
     this.cancelClock();
     if (this.playing && this.options.mode === 'auto') this.runClock();
     this.render(smooth, preserveReading);
@@ -454,14 +454,68 @@ export class Prompter {
     this.readingProgress = {...progress};
     if (numbers.length) this.readingProgress.unconfirmed_numbers = numbers;
     else delete this.readingProgress.unconfirmed_numbers;
-    if (changed) this.paintReading();
+    if (changed) {
+      this.stageConfirmed(old);
+      this.paintReading();
+    }
     // Character feedback never changes the cue, emits an onChange/seek, or
     // moves the guide. Only the controller's onMatch authorizes a cue turn.
     return changed;
   }
 
+  cancelPaint() {
+    clearTimeout(this.paintTimer);
+    this.paintTimer = null;
+    this.paintLimit = Infinity;
+  }
+
+  // Only split already authorized evidence. The logical cursor remains
+  // synchronous for the controller, seeks, layout remaps and validation.
+  stageConfirmed(old) {
+    this.cancelPaint();
+    this.paintSeq = this.followSeq?.();
+    const frame = this.readingProgress;
+    if (!this.rowView?.enabled || !old || old.epoch !== frame.epoch ||
+        frame.reset || !frame.fresh || frame.source === 'hold' ||
+        globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
+    const first = this.rawStarts[old.line_index] + old.raw_char_count;
+    const end = this.rawStarts[frame.line_index] + frame.raw_char_count;
+    if (end-first < 2 || end-first > 16) return;
+    const stops = [];
+    for (let row=old.line_index; row<=frame.line_index; row++) {
+      const chars = Array.from(this.lines[row]);
+      for (let i=0; i<chars.length; i++) {
+        const raw = this.rawStarts[row] + i;
+        if (raw < first || raw >= end || !/[\p{L}\p{N}]/u.test(chars[i])) continue;
+        // Keep quantities and Latin runs atomic. Masked gaps cannot be
+        // repainted by a timer, even when a new response interleaves.
+        if (/[\p{N}零一二三四五六七八九十百千万亿两〇]/u.test(chars[i]) ||
+            frame.unconfirmed_spans?.some(([a,b])=>a<=raw && raw<b) ||
+            frame.unconfirmed_numbers?.some(x=>x.line_index===row && x.start<=i && i<x.end)) return;
+        if (raw>first && i && /[A-Za-z]/.test(chars[i-1]) && /[A-Za-z]/.test(chars[i])) continue;
+        stops.push(raw);
+      }
+    }
+    if (stops.length < 2) return;
+    const start = performance.now(), step = Math.min(46, 132/(stops.length-1));
+    const advance = () => {
+      const n = 1 + Math.floor((performance.now()-start)/step);
+      if (n >= stops.length || !this.rowView?.enabled) this.cancelPaint();
+      else {
+        this.paintLimit = stops[n];
+        this.paintTimer = setTimeout(advance, Math.max(1,Math.ceil(start+n*step-performance.now())));
+      }
+      this.paintReading();
+    };
+    this.paintLimit = stops[1];
+    this.paintTimer = setTimeout(advance, Math.ceil(step));
+  }
+
   paintReading() {
+    if (!this.rowView?.enabled && this.paintTimer != null) this.cancelPaint();
     const progress = this.options.mode === 'speech' ? this.readingProgress : null;
+    const trace = this.onVisual && this.rowView?.enabled && progress && this.playing;
+    let last = -1;
     for (const line of this.reel.children) {
       const row = line.cueIndex;
       const count = progress ? (row < progress.line_index ? line.children.length :
@@ -473,10 +527,20 @@ export class Prompter {
           const raw = this.rawStarts[row] + i;
           return raw >= a && raw < b;
         });
-        character.classList.toggle('is-read',i < count && !gap && !skipped?.some(item => i >= item.start && i < item.end));
+        const raw = this.rawStarts[row]+i;
+        const read = i < count && raw < (this.paintLimit ?? Infinity) && !gap &&
+          !skipped?.some(item => i >= item.start && i < item.end);
+        character.classList.toggle('is-read',read);
+        if (trace && read) last = raw;
         // Read evidence has one color. No unspoken character is highlighted.
       }
     }
+    // A DOM write timestamp, not a claim about actual screen rasterization.
+    if (trace && (this.tracedEnd !== last+1 || this.tracedEpoch !== progress.epoch)) {
+      this.tracedEpoch = progress.epoch;
+      this.tracedEnd = last+1;
+      this.onVisual('paint', this.paintSeq, this.tracedEnd, progress.cursor);
+    } else if (!trace) this.tracedEpoch = null;
   }
 
   duration(index = this.index) {
@@ -500,6 +564,7 @@ export class Prompter {
   }
 
   halt() {
+    this.cancelPaint();
     this.pauseClock();
     this.playing = false;
   }

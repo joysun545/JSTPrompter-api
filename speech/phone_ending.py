@@ -3,14 +3,14 @@ from speech.lexical_paint import _ordinary
 from speech.tail_paint import _identity
 
 
-def _live(packet, generation):
+def _live(packet, generation, samples):
     events = packet['asr_events']
     if len(events) != 1 or packet['endpoint'] or packet['controller_evidence_suppressed']:
         return None
     e = events[0]
     owner = _identity(packet, e)
     if (owner and owner[1] == generation and owner[3] == 'window'
-            and e['input_samples'] == e['captured_samples'] == 9600 and not e['padding_samples']
+            and e['input_samples'] == e['captured_samples'] == samples and not e['padding_samples']
             and e['capture_time_sec'] == packet['capture_time_sec']
             and e['asr_delta'] == packet['asr_delta'] and e['transcript'].endswith(e['asr_delta'])
             and packet['controller']['speech_active'] and packet.get('trusted_match')
@@ -50,7 +50,7 @@ class PhoneEnding:
                 or p.get('unconfirmed_numbers') or packet['recognition_pos'] != end
                 or packet['reading_cursor'] != end or packet['follow_recovery']['following_local']
                 or packet['presentation']['action'] != 'base'
-                or not _live(packet, mobile.generation)):
+                or not _live(packet, mobile.generation, mobile.window_samples)):
             return
         literal = mobile.script[mobile.layout.starts[row]:end]
         if (len(literal) < 3 or not _prefix_matches(literal, packet["transcript"][-len(literal):], turning=True)
@@ -114,7 +114,7 @@ class PhoneEnding:
             wire['cursor'] = trace['paint_cursor'] = self.total
             trace['reason'] = 'confirmed_last_glyph'
             return
-        event = _live(packet, mobile.generation)
+        event = _live(packet, mobile.generation, mobile.window_samples)
         if (not event or not p['advanced'] or not p['fresh'] or p['source'] != 'committed'
                 or packet['recognition_pos'] != p['cursor'] or packet['reading_cursor'] != p['cursor']
                 or not _ordinary(packet['asr_delta'])):

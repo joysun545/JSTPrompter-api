@@ -54,7 +54,7 @@ class FeatureRun:
                 or owner[:2] != old[:2] or owner[2] != old[2]+3
                 or not 0 < packet['capture_time_sec']-start <= 2.41
                 or not packet['controller']['speech_active'] or event['padding_samples']
-                or event['captured_samples'] != 9600 or event['input_samples'] != 9600
+                or event['captured_samples'] != mobile.window_samples or event['input_samples'] != mobile.window_samples
                 or event['capture_time_sec'] != packet['capture_time_sec']
                 or event['transcript'] != transcript+delta or event['asr_delta'] != packet['asr_delta']
                 or (not delta and empty) or (delta and not _ordinary(delta))):

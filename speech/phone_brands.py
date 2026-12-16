@@ -12,6 +12,7 @@ MAX_SPANS = 64
 
 class PhoneBrands:
     def __init__(self, layout, raw):
+        self.window_seconds = .6
         self.names = {}
         self.restart = None
         self.masks = []
@@ -42,7 +43,7 @@ class PhoneBrands:
         now, seq = event['capture_time_sec'], event['event_id'][3]
         if self.last_voice:
             time, previous = self.last_voice
-            if abs(now-time-.6) > 1e-5 or seq != previous+3:
+            if abs(now-time-self.window_seconds) > 1e-5 or seq != previous+3:
                 self.voice = ''
         self.last_voice = now, seq
         text = ''.join(event['asr_delta'].lower().split())

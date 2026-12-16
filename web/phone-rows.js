@@ -57,6 +57,7 @@ export class PhoneRows {
     }
     this.pitch = pitch;
     this.height = height;
+    if (this.target !== p.index || !turn) this.turnSeq = p.followSeq?.();
     this.target = p.index;
     this.fontSize = fontSize;
     this.count = Math.ceil(height / pitch);
@@ -109,9 +110,15 @@ export class PhoneRows {
     p.fullPos.textContent = p.lines.length ? (this.cue + 1) + ' / ' + p.lines.length : '0 / 0';
     this.metrics = {firstVisible: top, visibleCue: this.cue, rowHeight: this.pitch,
       guideY: guide, rowsAboveGuide: above, fontSize: this.fontSize, viewportHeight: this.height};
+    if (distance && p.playing && p.options.mode === 'speech')
+      p.onVisual?.('turn',this.turnSeq,this.cue,duration);
     // If several confirmed rows arrive together, show each in sequence.
     // Never send intermediate seeks or advance on a timer without a target.
-    this.nextAt = performance.now() + duration;
+    // The first two cues share the same physical top. When separate audio
+    // acknowledgements arrive together, give the second cue its own frame.
+    const dwell = turn && distance === 1 && top === previousTop &&
+      p.playing && p.options.mode === 'speech' ? 34 : 0;
+    this.nextAt = performance.now() + Math.max(duration, dwell);
     if (this.cue !== this.target)
       this.timer = setTimeout(() => this.advance(p, true), Math.max(16, duration));
   }

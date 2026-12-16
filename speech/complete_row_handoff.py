@@ -52,7 +52,7 @@ def _exact_window(p, b, cue, event, now, start, end):
             or (identity[0], identity[1]) != (p._session, p._seek) or not _native(identity[1:])
             or event.get('kind') != 'window' or event.get('is_final') is not False
             or event.get('text_mode', 'delta') != 'delta' or event.get('capture_time_sec') != now
-            or event.get('padding_samples') != 0 or event.get('captured_samples') != 9600
+            or event.get('padding_samples') != 0 or event.get('captured_samples') != round(getattr(b, "window_seconds", WINDOW)*16000)
             or event.get('input_samples') != event.get('captured_samples')
             or not delta or not isinstance(delta, str) or not 0 < event.get('window_rms', 0) <= 1
             or event.get('transcript') != m.raw_transcript
@@ -80,6 +80,7 @@ def _exact_window(p, b, cue, event, now, start, end):
 
 def offer(p, b, cue, frame, pending, *, now, rms, event, endpoint):
     """Return (pending prefix, grant). Nothing survives a failed check."""
+    window = getattr(b, "window_seconds", WINDOW)
     reject = (None, None)
     c, m, guide = b.controller, b.matcher, cue.display_line_index
     if (endpoint or p._lead or p._stopped or p._failure or p.handoff_failure or not p.ledger.active
@@ -99,12 +100,12 @@ def offer(p, b, cue, frame, pending, *, now, rms, event, endpoint):
     if pending:
         elapsed = now-pending['time']
         if (scope != pending['scope'] or frame['action'] != 'base'
-                or not 0 < elapsed <= WINDOW+1e-6):
+                or not 0 < elapsed <= window+1e-6):
             return reject
         if event is None:
             # Buffering can preserve a prefix, never complete it.
             if (cue.resume_guard and cue.resume_confirmation_count == 1
-                    and b.reading_cursor == pending['cursor'] and elapsed < WINDOW-1e-6):
+                    and b.reading_cursor == pending['cursor'] and elapsed < window-1e-6):
                 return pending, None
             return reject
     # Use the same wire precision as the browser on threshold edges.
@@ -140,7 +141,7 @@ def offer(p, b, cue, frame, pending, *, now, rms, event, endpoint):
     # Only the next window of this same recovery may finish the exact row.
     prior = pending['identity']
     if (identity[:3] != prior[:3] or identity[3] != prior[3]+3 or count != pending['count']+1
-            or not math.isclose(elapsed, WINDOW, abs_tol=1e-6) or row['epoch'] != pending['epoch']
+            or not math.isclose(elapsed, window, abs_tol=1e-6) or row['epoch'] != pending['epoch']
             or b.reading_cursor != end or m.cursor != end or end-pending['cursor'] != len(event['asr_delta'])
             or progress['reset'] or progress['line_index'] != guide+2 or progress['raw_char_count'] != 0
             or cue.resume_guard or cue.resume_confirmation_count != 2 or c.resume_pending
@@ -148,7 +149,7 @@ def offer(p, b, cue, frame, pending, *, now, rms, event, endpoint):
             or not cue.switch_candidate or cue.cue_state != 'PREPARE_NEXT'
             or cue.preparing_line_index != guide+1 or cue.transition_count_this_update != 1
             or cue.state_transition != 'FOLLOW_CURRENT->PREPARE_NEXT'
-            or not 0 <= cue.pause_duration_sec < WINDOW):
+            or not 0 <= cue.pause_duration_sec < window):
         return reject
     # A decaying last syllable can finish one character only. No prediction.
     quiet = min(rms, event['window_rms']) <= c.prediction_min_rms or cue.pause_duration_sec > 0

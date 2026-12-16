@@ -16,7 +16,7 @@ const COMPLETE_ROW = 'verified_next_row_v1';
 
 // A complete row ends at the following row's cursor zero. Display only the
 // row just read. The progress validator and character painting are unchanged.
-function acceptsCompleteRow(value, result, previous, previousProgress, lines) {
+function acceptsCompleteRow(value, result, previous, previousProgress, lines, samples = 9600) {
   const receipt = result.follow_recovery?.complete_row_handoff;
   const proof = receipt?.last_application;
   const h = value.handoff, identity = value.event_id, cue = result.controller;
@@ -34,7 +34,7 @@ function acceptsCompleteRow(value, result, previous, previousProgress, lines) {
       proof.capture_time_sec !== result.capture_time_sec ||
       !Number.isFinite(proof.capture_time_sec) || !Number.isFinite(proof.prior_capture_time_sec) ||
       proof.prior_capture_time_sec < 0 ||
-      Math.abs(proof.capture_time_sec - proof.prior_capture_time_sec - 0.6) > 1e-6 ||
+      Math.abs(proof.capture_time_sec - proof.prior_capture_time_sec - samples/16000) > 1e-6 ||
       proof.guide !== value.base_line_index || proof.read_row !== value.visible_index ||
       proof.epoch !== value.epoch || proof.layout_hash !== value.layout_hash ||
       !previous || previous.leading || previous.epoch !== value.epoch ||
@@ -52,7 +52,7 @@ function acceptsCompleteRow(value, result, previous, previousProgress, lines) {
   const row = /^([\u3400-\u9fff]{5,7})[\p{P}\s]*$/u.exec(lines[proof.read_row])?.[1];
   if (result.final !== false || result.endpoint !== false || result.asr_events.length !== 1 ||
       result.controller_evidence_suppressed !== false ||
-      event.captured_samples !== 9600 || event.input_samples !== 9600 || event.padding_samples !== 0 ||
+      event.captured_samples !== samples || event.input_samples !== samples || event.padding_samples !== 0 ||
       event.capture_time_sec !== result.capture_time_sec || event.window_rms !== result.window_rms ||
       typeof delta !== 'string' || !/^[\u3400-\u9fff]{1,3}$/u.test(delta) ||
       delta !== event.asr_delta || delta.length !== h.boundary - h.prefix_cursor ||
@@ -62,7 +62,7 @@ function acceptsCompleteRow(value, result, previous, previousProgress, lines) {
       !Number.isFinite(result.audio_rms) || result.audio_rms <= 0 || result.audio_rms > 1 ||
       !Number.isFinite(result.window_rms) || result.window_rms <= 0 || result.window_rms > 1 ||
       !Number.isFinite(cue.pause_duration_sec) || cue.pause_duration_sec < 0 ||
-      cue.pause_duration_sec >= .6 || cue.pause_transition !== null) return false;
+      cue.pause_duration_sec >= samples/16000 || cue.pause_transition !== null) return false;
   // A quiet trailing packet can only complete one exact final character
   // after at least two independent windows established the prefix.
   const quiet = result.audio_rms <= .007 || result.window_rms <= .007 || cue.pause_duration_sec > 0;
@@ -76,11 +76,11 @@ function acceptsCompleteRow(value, result, previous, previousProgress, lines) {
 
 // Only a guarded row handoff may coincide with entering PREPARE_NEXT.
 // The frozen controller still reports its one state change and no row switch.
-function acceptsGrantTransition(value, result, previous, previousProgress, lines) {
+function acceptsGrantTransition(value, result, previous, previousProgress, lines, samples = 9600) {
   const complete = result.follow_recovery?.complete_row_handoff?.last_application;
   if (value.handoff?.kind === COMPLETE_ROW || (complete &&
       (complete.proof_id === value.proof_id || eventKey(complete.event_id) === eventKey(value.event_id))))
-    return acceptsCompleteRow(value, result, previous, previousProgress, lines);
+    return acceptsCompleteRow(value, result, previous, previousProgress, lines, samples);
   const cue = result.controller;
   const receipt = result.follow_recovery?.resume_handoff_v04310;
   const proof = receipt?.last_application;
@@ -174,7 +174,7 @@ export class SpeechFollower extends FrozenSpeechFollower {
           result.endpoint === true || result.controller_evidence_suppressed === true ||
           !cue || cue.speech_active !== true || cue.resume_guard !== false ||
           cue.fresh_match !== true || cue.trusted_match !== false || cue.switched !== false ||
-          !acceptsGrantTransition(value, result, previous, previousProgress, session.lines) || cue.cue_state === 'SHOW_NEXT' ||
+          !acceptsGrantTransition(value, result, previous, previousProgress, session.lines, session.windowSamples) || cue.cue_state === 'SHOW_NEXT' ||
           session.presentationProofs?.has(value.proof_id)) return null;
     } else if (value.action === 'hold') {
       if (!previous || previous.epoch !== value.epoch || value.reset || !isProof ||

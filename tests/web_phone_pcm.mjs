@@ -18,14 +18,14 @@ function testFrame(amplitude,shape='voice',len=3200){
 }
 const rms=a=>Math.sqrt(a.reduce((s,x)=>s+x*x,0)/a.length)/32768;
 const legacy=x=>Math.round(Math.max(-1,Math.min(1,x))*(x<0?32768:32767));
-function setup(compact){
+function setup(compact,packetSamples=3200){
   let W;
   const msgs=[];
   const ctx={currentFrame:0,sampleRate:sr,Float32Array,Int16Array,ArrayBuffer,
     AudioWorkletProcessor:class {port={postMessage:(data,transfer)=>msgs.push(structuredClone(data,{transfer}))}},
     registerProcessor:(name,cls)=>{assert.equal(name,'joysun-pcm');W=cls;}};
   vm.runInNewContext(source,ctx);
-  const w=new W({processorOptions:{compact}});
+  const w=new W({processorOptions:{compact,packetSamples}});
   function push(x,n=128) {
     const snap=x.slice();
     for(let i=0;i<x.length;i+=n){
@@ -41,7 +41,7 @@ function setup(compact){
     const stats=msgs.at(-1).stats;
     const frames=msgs.filter(m=>m instanceof ArrayBuffer).map(m=>new Int16Array(m));
     assert.equal(stats.samples,frames.reduce((sum,m)=>sum+m.length,0));
-    assert.ok(frames.slice(0,-1).every(m=>m.length===3200));
+    assert.ok(frames.slice(0,-1).every(m=>m.length===packetSamples));
     return {frames,stats};
   }
   return {ctx,w,push,flush};
@@ -93,7 +93,7 @@ for(const compact of [false,true]){
     if(url.endsWith('/start')){
       const {capture}=JSON.parse(opts.body);
       assert.equal(capture.compactRows,compact);
-      assert.equal(capture.followRevision,compact?14:12);
+      assert.equal(capture.followRevision,compact?15:12);
       assert.equal(capture.trackSettings.sampleRate,48000);
       assert.equal(capture.contextSampleRate,16000);
       return Response.json({id:'private-id'});
@@ -110,6 +110,21 @@ for(const compact of [false,true]){
   session.node.port.onmessage({data:new ArrayBuffer(6400)});
   await f.stop();
   const trace=f.transport.diagnostics().audioCapture;
+  const timeline=f.transport.diagnostics().phoneTimeline;
+  if(compact) {
+    assert.ok(timeline.stopRequestMs>=0 && timeline.originUnixMs>0);
+    assert.equal(timeline.packets.length,1);
+    const row=timeline.packets[0];
+    assert.equal(row.sampleEndMs,200);
+    assert.equal(row.seq,0);
+    assert.ok(row.queueMs>=0 && row.roundTripMs>=0 && row.dispatchedMs>=row.receiveMs);
+    assert.equal(row.serviceMs,null);
+    assert.ok(!JSON.stringify(timeline).includes('private'));
+    for(let i=0;i<5200;i++) session.timeline.add('visual',{seq:i});
+    const capped=f.transport.diagnostics().phoneTimeline;
+    assert.ok(capped.visual.length<=4800);
+    assert.equal(capped.visual.length+capped.dropped.visual,5200);
+  } else assert.equal(timeline,undefined);
   assert.equal(trace.acceptedSamples,3200);
   assert.equal(trace.receivedSamples,3200);
   assert.equal(trace.unconfirmedSamples,0);
@@ -120,3 +135,12 @@ for(const compact of [false,true]){
   assert.ok(!JSON.stringify(trace).includes('private'));
 }
 console.log('PASS phone weak voice, noise, silence, strong PCM, tail, gaps, 48k track/16k context, diagnostics');
+{
+  const x=setup(true,2560);
+  const voice=testFrame(.23,'voice',7697);
+  x.push(voice);const {frames,stats}=x.flush();
+  assert.deepEqual(frames.map(f=>f.length),[2560,2560,2560,17]);
+  assert.equal(stats.samples,7697);
+  assert.deepEqual(Int16Array.from(frames.flatMap(f=>Array.from(f))),Int16Array.from(voice,legacy));
+  console.log('PASS 160 ms packets, 480 ms cadence, no PCM gaps, tail exact');
+}

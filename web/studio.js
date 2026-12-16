@@ -357,6 +357,13 @@ prompt = new Prompter($('prompt'), {
   fullscreenTarget: $('stage'),
   rowView: new PhoneRows(compactScreen),
 });
+prompt.followSeq = () => follower?.session?.deliveringSeq;
+prompt.onVisual = (kind,seq,position,detail) => {
+  const clock = follower?.session?.timeline;
+  if (!clock || !Number.isSafeInteger(seq)) return;
+  clock.add('visual', {kind,seq,atMs:clock.now(),...(kind === 'paint'
+    ? {rawEnd:position,cursor:detail} : {guide:position,transitionMs:detail})});
+};
 new ResizeObserver(fitFrame).observe($('stage'));
 let speechPreparation=null;
 async function prepareSpeech(signal) {

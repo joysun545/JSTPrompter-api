@@ -182,6 +182,26 @@ try {
   inspect(0);
 } finally {Intl.Segmenter=Native}
 console.log('PASS measured compact switch at same width, recording lock and raw cursor preservation');
+p.setScript(source);p.setPlaying(true);
+p.follow(1);p.follow(2);inspect(1);
+tick(17);inspect(1);tick(17);inspect(2);
+tick(200);inspect(2);
+console.log('PASS two distinct speech cues when replies arrive simultaneously');
+p.setScript('精选金句，规划分镜。');
+p.setPlaying(true);
+const confirm = n=>p.followProgress({epoch:'take:0:0',cursor:n,line_index:0,raw_char_count:n,
+  raw_line_length:Array.from(p.lines[0]).length,advanced:n>0,fresh:n>0,reset:!n,source:n?'committed':'hold'});
+const greens = ()=>p.reel.children[0].children.filter(x=>x.classes.has('is-read')).length;
+assert.ok(confirm(0));assert.ok(confirm(4));assert.equal(p.readingProgress.cursor,4);
+assert.equal(greens(),1);tick(46);assert.equal(greens(),2);
+p.paintReading();assert.equal(greens(),2);tick(88);assert.equal(greens(),4);
+p.seek(0);confirm(0);confirm(3);p.seek(0);tick(200);assert.equal(greens(),0);
+p.setScript('三百二十五个。');p.setPlaying(true);confirm(0);confirm(5);assert.equal(greens(),5);
+p.setScript('精选金句。');p.setPlaying(true);confirm(0);confirm(3);confirm(4);
+tick(200);assert.equal(greens(),4);
+globalThis.matchMedia=()=>({matches:true});
+p.seek(0);confirm(0);confirm(4);assert.equal(greens(),4);delete globalThis.matchMedia;
+console.log('PASS bounded confirmed-only paint, interruption, numeric and reduced motion');
 p.setScript('');
 assert.equal(p.reel.children.length,0);assert.ok(p.marker.hidden);
 p.dispose();assert.equal(tasks.size,0);

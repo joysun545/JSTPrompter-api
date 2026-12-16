@@ -17,7 +17,7 @@ class Phone(Stream):
 class TermSplits(unittest.TestCase):
     def test_select_and_reset(self):
         rows = ['语义分析', '售后服务']
-        for rev, compact in ((14, True), (14, False), (15, True)):
+        for rev, compact in ((14, True), (14, False), (16, True)):
             s = Session(rows, 0, dict(numericPaintVersion=1, followRevision=rev, compactRows=compact),
                         alignment_lines=rows)
             self.assertEqual(isinstance(s.mobile_follow, MobileContinuity), rev == 14 and compact)
