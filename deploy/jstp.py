@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Guest workspace deployment for an existing Debian/Ubuntu Nginx host."""
+"""Deploy the JSTP website and WeChat-protected studio on a Debian/Ubuntu host."""
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager, nullcontext
 import fcntl
+import getpass
 import grp
 import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +21,8 @@ import subprocess as sp
 import sys
 import tempfile
 import time
+from urllib.parse import parse_qs, urlsplit
+import warnings
 import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -38,6 +43,7 @@ MARK = "# Managed by JSTPrompter-api"
 OLD = [("joysundigitech.com", "/"), ("pldp.joysundigitech.com", "/"),
        ("oicp.joysundigitech.com", "/oicp/"), ("ebook.joysundigitech.com", "/ebook/")]
 LEGACY = [("joytest.site", uri) for _, uri in OLD[1:]]
+WWW = ("www.joysundigitech.com", "/")
 SITES = [Path("/etc/nginx/sites-enabled/zzzz-jstp.conf"),
          Path("/etc/nginx/conf.d/zzzz-jstp.conf")]
 
@@ -105,11 +111,13 @@ def render(ipv6, tls):
     return body
 
 
-def request(host, uri, *, prepare=False, guest=None, data=None):
-    # The streaming check uses its own throwaway guest, never a browser cookie.
+def request(host, uri, *, prepare=False, guest=None, data=None, redirect=False):
+    # Authenticated probes use a private cookie jar. Never follow OAuth redirects.
     cmd = ["curl", "-q", "--noproxy", "*", "-sS", "--connect-timeout", "5",
            "--max-time", "890" if prepare else "12", "--resolve", f"{host}:443:127.0.0.1",
-           "-w", "%{http_code}", f"https://{host}{uri}"]
+           "-w", ("%{redirect_url}" if redirect else "") + "%{http_code}", f"https://{host}{uri}"]
+    if redirect:
+        cmd += ["-o", "/dev/null"]
     if prepare:
         cmd += ["-H", "Origin: " + ORIGIN, "-H", "Content-Type: application/json", "-d", "{}"]
     if guest is not None:
@@ -117,6 +125,8 @@ def request(host, uri, *, prepare=False, guest=None, data=None):
         cmd += ["-c", jar]
         if jar.exists():
             cmd += ["-b", jar]
+        if (guest / "session-header").exists():
+            cmd += ["-H", "@" + str(guest / "session-header")]
     if data is not None:
         cmd += ["-H", "Origin: " + ORIGIN, "-H", "Sec-Fetch-Site: same-origin"]
         if isinstance(data, bytes):
@@ -148,7 +158,7 @@ def request(host, uri, *, prepare=False, guest=None, data=None):
 
 def old_routes():
     result = {}
-    for host, uri in OLD + LEGACY:
+    for host, uri in OLD + [WWW] + LEGACY:
         try:
             # No credentials, query parameters, or response bodies in the report.
             raw = run("curl", "-q", "--noproxy", "*", "--max-time", "12",
@@ -161,7 +171,7 @@ def old_routes():
             markers = tuple(s in html for s in ("webLogin", "roleEntry", "loginModal", "joysun-v06-init"))
             signature = (code, mime.split(";")[0], redirect.split("?")[0], markers)
         except sp.CalledProcessError:
-            if (host, uri) not in LEGACY:
+            if (host, uri) in OLD:
                 raise
             code = 0
             signature = (0,)
@@ -169,6 +179,11 @@ def old_routes():
         if (host, uri) in OLD:
             require(200 <= code < 400, f"原站点 {host} 状态异常，请先检查。")
         result[(host, uri)] = signature
+    apex = result.get(("joysundigitech.com", "/"), (0,))
+    if apex[0] == 301 and apex[2] == "https://www.joysundigitech.com/" and result[WWW][0] == 200:
+        print("PASS 本机门户根域名 301 至 www，www HTTPS 首页 200")
+    else:
+        print("注意：本机未确认根域名 301 至 www 并返回 200，请单独核对门户配置。")
     return result
 
 
@@ -234,6 +249,63 @@ def workspace():
     key = keyfile.read_text().strip().removeprefix("JSTP_PROXY_KEY=")
     require(re.fullmatch(r"[0-9a-f]{64}", key), "代理密钥文件格式异常。")
     atomic(CONF / "proxy-key.inc", f"proxy_set_header X-JSTP-Key {key};\n")
+
+
+def validate_credentials(appid, secret):
+    require(re.fullmatch(r"wx[0-9a-f]{16}", appid), "网站应用 AppID 格式不正确。")
+    # Guard against accidentally entering the existing E·BOOK or service account IDs.
+    require(hashlib.sha256(appid.encode()).hexdigest()[:16] not in {"a40d8914d95b3db4", "d1bb2f86d76b790a"},
+            "请使用提词器自己的微信开放平台网站应用，保留 E·BOOK 与服务号的原配置。")
+    require(re.fullmatch(r"[a-zA-Z0-9]{32}", secret), "网站应用 AppSecret 格式不正确。")
+
+
+def wechat_id(allow_unconfigured=False):
+    path = CONF / "wechat.env"
+    require(not path.is_symlink(), "拒绝读取链接 wechat.env。")
+    if not path.exists():
+        require(allow_unconfigured, "请先运行 python3 -B deploy/jstp.py wechat 配置提词器网站应用。"
+                "仅开放首页需显式指定 --allow-unconfigured，届时用户无法进入工作台。")
+        return None
+    st = path.stat()
+    require(path.is_file() and st.st_uid == os.geteuid() and st.st_mode & 0o777 == 0o600,
+            "请确认 /etc/jstp/wechat.env 为 root 所有且权限为 600。")
+    match = re.fullmatch(rb"JSTP_WECHAT_APP_ID=([a-zA-Z0-9]+)\nJSTP_WECHAT_APP_SECRET=([a-zA-Z0-9]+)\n?",
+                         path.read_bytes())
+    require(match, "wechat.env 格式异常，请在服务器本地核对。")
+    appid = match[1].decode("ascii")
+    validate_credentials(appid, match[2].decode("ascii"))
+    return appid
+
+
+def configure_wechat(replace=False):
+    require(not (CONF / "pending.json").exists(), "有未完成的部署，请先 rollback。")
+    if not (CONF / "owner").exists():
+        workspace()
+    current = wechat_id(True)
+    if current and not replace:
+        print("已保留现有提词器网站应用凭据，未覆盖。重新输入请使用 wechat --replace。")
+        return
+    print("仅填写提词器网站应用，回调域名应为", HOST, flush=True)
+    with open("/dev/tty", "r") as tty, warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        print("提词器网站 AppID：", end="", flush=True)
+        appid = tty.readline().strip()
+        if current and current != appid:
+            print("更换 AppID 会改变用户的微信标识，原工作区将不会自动显示。输入 SWITCH 确认：",
+                  end="", flush=True)
+            require(tty.readline().strip() == "SWITCH", "已取消，原凭据保留。")
+        try:
+            secret = getpass.getpass("提词器网站 AppSecret（隐藏输入）：").strip()
+        except getpass.GetPassWarning:
+            raise RuntimeError("终端无法隐藏输入，已停止。") from None
+    validate_credentials(appid, secret)
+    if current:
+        backup = CONF / ("wechat.env.backup-" + secrets.token_hex(6))
+        atomic(backup, (CONF / "wechat.env").read_text())
+        print("原凭据已备份至", backup)
+    atomic(CONF / "wechat.reload", "1\n")
+    atomic(CONF / "wechat.env", f"JSTP_WECHAT_APP_ID={appid}\nJSTP_WECHAT_APP_SECRET={secret}\n")
+    print("凭据已写入 /etc/jstp/wechat.env，请运行 install 加载并验证。")
 
 
 def previous_env(release):
@@ -363,9 +435,31 @@ def restore(previous):
     print("已恢复上次部署前的版本和站点状态，台词、录像与证书保留。")
 
 
-def check_stream(instance):
+@contextmanager
+def probe_login():
+    """Issue a synthetic login through the normal server-side session store."""
+    cmd = ["runuser", "-u", "jstp", "--", "env", "-i", "PATH=/usr/bin:/bin",
+           "LANG=C.UTF-8", str(CURRENT / "venv/bin/python"), "-B", "-m", "deploy.session"]
+    with tempfile.TemporaryDirectory(prefix="jstp-check-") as folder:
+        with sp.Popen(cmd, cwd=CURRENT, stdin=sp.PIPE, stdout=sp.PIPE, text=True) as process:
+            token = process.stdout.readline().strip()
+            require(re.fullmatch("[0-9a-f]{64}", token), "无法建立临时验收会话。")
+            jar = Path(folder) / "cookies"
+            atomic(jar, "# Netscape HTTP Cookie File\n"
+                   f"#HttpOnly_{HOST}\tFALSE\t/\tTRUE\t0\t__Host-jstp-session\t{token}\n")
+            status, body = request(HOST, "/api/session", guest=Path(folder))
+            session = json.loads(body) if status == 200 else {}
+            tag = session.get("sessionTag", "")
+            require(session.get("authenticated") and re.fullmatch("[0-9a-f]{24}", tag),
+                    "临时登录状态失效。")
+            atomic(Path(folder) / "session-header", f"X-JSTP-Session: {tag}\n")
+            yield Path(folder)
+        require(process.returncode == 0, "临时会话清理失败，请检查服务日志。")
+
+
+def check_stream(instance, jar_dir=None):
     """Use the real HTTPS route and multiple requests, including pause and stop."""
-    with tempfile.TemporaryDirectory(prefix="jstp-check-") as tmp:
+    with (nullcontext(jar_dir) if jar_dir else tempfile.TemporaryDirectory(prefix="jstp-check-")) as tmp:
         def send(stage, uri, data=None, expected=200):
             code, raw = request(HOST, uri, guest=Path(tmp), data=data)
             require(code == expected, f"跟读验收失败，{stage} HTTP {code}。请查看 jstp 服务日志。")
@@ -426,43 +520,76 @@ def check_stream(instance):
             print("注意，预热后存在耗时达到 600 ms 的窗口，请核查服务器负载。")
 
 
-def verify(before):
+def check_login(appid):
+    status, body = request(HOST, "/")
+    require(status == 200 and 'href="/auth/wechat/start"' in body and "/home.js" in body,
+            "提词器首页或微信登录入口检查失败。")
+    status, destination = request(HOST, "/studio/", redirect=True)
+    require(status == 302 and destination == ORIGIN + "/", "匿名工作台访问未返回首页。")
+    for uri in ("/api/videos", "/api/scripts", "/api/diagnostics/latest", "/api/speech/prepare"):
+        status, _ = request(HOST, uri, data={} if uri.endswith("/prepare") else None)
+        require(status == 401, f"匿名访问 {uri} 预期 401，实际 {status}。")
+    if not appid:
+        print("注意：待开通模式。仅首页可用，外部用户暂时无法登录。")
+        return
+    status, destination = request(HOST, "/auth/wechat/start", redirect=True)
+    url = urlsplit(destination)
+    query = parse_qs(url.query)
+    require(status == 302 and (url.scheme, url.netloc, url.path) ==
+            ("https", "open.weixin.qq.com", "/connect/qrconnect") and
+            query.get("appid") == [appid] and query.get("scope") == ["snsapi_login"] and
+            query.get("response_type") == ["code"] and
+            query.get("redirect_uri") == [ORIGIN + "/auth/wechat/callback"] and query.get("state"),
+            "微信扫码登录跳转或回调地址不符合预期。")
+    print("PASS 微信网站应用扫码跳转及回调地址检查通过，请用手机完成实际扫码确认。")
+
+
+def verify(before, *, allow_unconfigured=False):
+    appid = wechat_id(allow_unconfigured)
     for _ in range(25):
         try:
             status, body = request(HOST, "/api/health")
             if status == 200:
                 health = json.loads(body)
                 if (isinstance(health, dict) and health.get("app") == "joysun.teleprompter.server"
-                        and health.get("access") == "guest"):
+                        and health.get("access") == "wechat"):
                     break
         except (sp.CalledProcessError, ValueError):
             pass
         time.sleep(1)
     else:
-        raise RuntimeError("未通过 HTTPS 免登录访问及工作台健康检查。")
-    print("HTTPS 免登录访问通过，版本", health.get("version"))
-    status, body = request(HOST, "/")
-    require(status == 200 and "/studio.js" in body, "工作台首页检查失败。")
-    status, body = request(HOST, "/api/videos")
-    require(status == 200 and json.loads(body) == [], "未通过新访客录像隔离检查。")
-    print("准备 FunASR CPU 模型，首次会下载权重，请保持连接。", flush=True)
-    status, body = request(HOST, "/api/speech/prepare", prepare=True)
-    require(status == 200 and json.loads(body).get("ready"),
-            f"模型加载失败，HTTP {status}，查看 journalctl -u jstp。")
-    check_stream(health.get("instance"))
+        raise RuntimeError("未通过 HTTPS 微信登录版健康检查。")
+    require(health.get("configured") is bool(appid), "当前服务微信配置与凭据文件不一致。")
+    print("HTTPS 微信登录版健康检查通过，版本", health.get("version"))
+    check_login(appid)
+    with probe_login() as jar_dir:
+        status, body = request(HOST, "/studio/", guest=jar_dir)
+        require(status == 200 and "/studio.js" in body, "登录后的工作台检查失败。")
+        status, body = request(HOST, "/api/videos", guest=jar_dir)
+        require(status == 200 and json.loads(body) == [], "未通过新账号录像隔离检查。")
+        print("准备 FunASR CPU 模型，首次会下载权重，请保持连接。", flush=True)
+        status, body = request(HOST, "/api/speech/prepare", prepare=True, guest=jar_dir)
+        require(status == 200 and json.loads(body).get("ready"),
+                f"模型加载失败，HTTP {status}，查看 journalctl -u jstp。")
+        check_stream(health.get("instance"), jar_dir)
     run("systemctl", "show", "jstp", "-p", "NRestarts", "-p", "MemoryCurrent",
         "-p", "MemoryPeak", "-p", "MemoryMax")
     require(before == old_routes(), "其他站点返回状态发生变化。")
-    print("PASS  HTTPS 免登录、主页、访客录像隔离、FunASR 连续推理、运行记录 gzip 导出及原站入口检查通过。")
+    print("PASS  首页、登录保护、账号录像隔离、FunASR 连续推理、运行记录 gzip 导出及原站入口检查通过。")
 
 
-def install(site, ipv6, before, *, reuse_venv=False):
+def install(site, ipv6, before, *, reuse_venv=False, allow_unconfigured=False):
     require(not (CONF / "pending.json").exists(), "有未完成的部署，请先 rollback。")
+    appid = wechat_id(allow_unconfigured)
     workspace()
     release = stage(reuse_venv=reuse_venv)
+    reload_requested = CONF / "wechat.reload"
     if CURRENT.resolve() == release and site.exists() and UNIT.exists():
-        print("当前已是此版本，仅进行验收。")
-        verify(before)
+        if appid and reload_requested.exists():
+            print("为当前版本加载新配置的提词器微信凭据。")
+            run("systemctl", "restart", "jstp")
+        verify(before, allow_unconfigured=allow_unconfigured)
+        reload_requested.unlink(missing_ok=True)
         return
     previous = snapshot(site)
     atomic(CONF / "pending.json", json.dumps(previous))
@@ -473,13 +600,14 @@ def install(site, ipv6, before, *, reuse_venv=False):
         run("systemctl", "daemon-reload")
         run("systemctl", "enable", "jstp")
         run("systemctl", "restart", "jstp")
-        verify(before)
+        verify(before, allow_unconfigured=allow_unconfigured)
     except BaseException:
         print("安装或验收失败，正在回退本项目。", file=sys.stderr)
         restore(previous)
         (CONF / "pending.json").unlink()
         raise
     (CONF / "pending.json").replace(BACKUP)
+    reload_requested.unlink(missing_ok=True)
     print("已部署", release.name, ORIGIN)
 
 
@@ -510,11 +638,17 @@ def probe(before):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("check", "probe", "install", "verify", "rollback"))
+    parser.add_argument("action", choices=("check", "probe", "wechat", "install", "verify", "rollback"))
     parser.add_argument("--reuse-venv", action="store_true", help="升级时复用已安装的同版本依赖")
+    parser.add_argument("--allow-unconfigured", action="store_true", help="允许尚未取得微信网站应用凭据时仅开放首页")
+    parser.add_argument("--replace", action="store_true", help="备份并重新输入现有的微信网站应用凭据")
     args = parser.parse_args()
     if args.reuse_venv and args.action != "install":
         parser.error("--reuse-venv 仅用于 install")
+    if args.allow_unconfigured and args.action not in ("install", "verify"):
+        parser.error("--allow-unconfigured 仅用于 install 或 verify")
+    if args.replace and args.action != "wechat":
+        parser.error("--replace 仅用于 wechat")
     require(os.geteuid() == 0, "请在服务器上使用 root 运行。")
     os.umask(0o022)
     with open("/run/lock/jstp-deploy.lock", "a") as lock:
@@ -528,11 +662,13 @@ def main():
             return
         plan = preflight()
         if args.action == "install":
-            install(*plan, reuse_venv=args.reuse_venv)
+            install(*plan, reuse_venv=args.reuse_venv, allow_unconfigured=args.allow_unconfigured)
+        elif args.action == "wechat":
+            configure_wechat(replace=args.replace)
         elif args.action == "probe":
             probe(plan[-1])
         elif args.action == "verify":
-            verify(plan[-1])
+            verify(plan[-1], allow_unconfigured=args.allow_unconfigured)
         else:
             print("PASS  部署预检完成，未切换站点。")
 

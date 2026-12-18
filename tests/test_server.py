@@ -1,7 +1,9 @@
-"""No-login guest tests via a trusted loopback proxy. No model download."""
+"""Authenticated workspaces via a trusted loopback proxy. No model download."""
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import gzip
+import hashlib
+import hmac
 import http.client
 import io
 import json
@@ -13,8 +15,9 @@ import unittest
 from unittest.mock import patch
 
 from deploy import jstp
-
+from jstp_auth import issue_session
 from server import HOST, IDENTITY, VERSION, Handler, StudioServer
+from storage import Store
 
 
 class ServerTests(unittest.TestCase):
@@ -33,16 +36,13 @@ class ServerTests(unittest.TestCase):
         self.thread.start()
         self.addCleanup(self.thread.join)
         self.addCleanup(self.server.shutdown)
-        self.headers["Cookie"] = self.new_guest()
+        self.account = secrets.token_hex(32)
+        self.headers["Cookie"] = self.new_session(self.account)
 
-    def new_guest(self):
-        self.request("/", headers={"Cookie": None})
-        cookie = self.response["Set-Cookie"]
-        self.assertTrue(cookie.startswith("__Host-jstp="))
-        for flag in ("Path=/", "Secure", "HttpOnly", "SameSite=Lax"):
-            self.assertIn(flag, cookie)
-        self.assertNotIn("Domain=", cookie)
-        return cookie.split(";")[0]
+    def new_session(self, account=None):
+        token = issue_session(self.server.data, account or secrets.token_hex(32))
+        self.assertRegex(token, "^[0-9a-f]{64}$")
+        return "__Host-jstp-session=" + token
 
     def request(self, path, method="GET", data=None, *, headers=None, status=200, raw=False):
         h = self.headers.copy()
@@ -59,6 +59,9 @@ class ServerTests(unittest.TestCase):
                     h.pop(k, None)
                 else:
                     h[k] = v
+        if method not in ("GET", "HEAD") and "Cookie" in h:
+            token = h["Cookie"].split("__Host-jstp-session=")[-1].split(";")[0]
+            h.setdefault("X-JSTP-Session", hashlib.sha256(("tab/" + token).encode()).hexdigest()[:24])
         conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
         try:
             conn.request(method, path, data, h)
@@ -67,6 +70,8 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(response.status, status, body[:300])
             self.assertEqual(response.headers["Cache-Control"], "no-store")
             self.assertNotIn(self.headers["X-JSTP-Key"].encode(), body)
+            if h.get("Cookie", "").startswith("__Host-jstp-session="):
+                self.assertNotIn(h["Cookie"].split("=", 1)[1].encode(), body)
             self.assertIsNone(response.headers.get("WWW-Authenticate"))
             self.response = response.headers
             if not raw and body and self.response.get_content_type() == "application/json":
@@ -77,25 +82,25 @@ class ServerTests(unittest.TestCase):
 
     def test_trusted_proxy_and_static_scope(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
-        self.assertEqual(self.request("/api/health"), {"app": IDENTITY, "version": VERSION, "access":"guest",
-                                                       "instance": self.server.instance})
+        self.assertEqual(self.request("/api/health"), {"app": IDENTITY, "version": VERSION, "access":"wechat",
+                                                       "configured": False, "instance": self.server.instance})
         self.assertRegex(self.server.instance, "^[0-9a-f]{16}$")
         self.assertEqual(self.response["X-JSTP-Instance"], self.server.instance)
-        self.assertEqual(self.response["Referrer-Policy"], "same-origin")
-        for field in self.headers:
+        self.assertEqual(self.response["Referrer-Policy"], "no-referrer")
+        for field in ("Host", "X-Forwarded-Proto", "X-JSTP-Key"):
             self.request("/api/scripts", headers={field: None}, status=403)
         for path in ("/", "/api/health", "/api/videos", "/api/speech/status", "/api/diagnostics/latest"):
             self.request(path, headers={"X-JSTP-Key": "invalid"}, status=403)
         self.request("/", headers={"X-Forwarded-Proto": "http"}, status=403)
         self.request("/", headers={"Host": "example.org"}, status=403)
-        self.assertIn(b"studio.js", self.request("/"))
+        self.assertIn(b"studio.js", self.request("/studio/"))
         self.assertTrue(self.request("/studio.js"))
         for path in ("/../server.py", "/%2e%2e/storage.py", "/.env", "/web/index.html",
                      "/%2e%2e%2fprivate.js", "/data/studio.sqlite3", "/api/overlay"):
             self.request(path, status=404)
 
     def test_workspace_version_is_visible_and_matches_export(self):
-        page = self.request("/").decode()
+        page = self.request("/studio/").decode()
         version = page.split('data-ui-revision="',1)[1].split('"',1)[0]
         brand = page.split('id="appSwitcher"',1)[1].split('</button>',1)[0]
         label = '<span id="uiRevision">' + version + '</span>'
@@ -106,7 +111,7 @@ class ServerTests(unittest.TestCase):
         self.assertNotIn(label, page.split('id="stage"',1)[1])
 
     def test_m16_entry_and_assets(self):
-        page = self.request("/").decode()
+        page = self.request("/studio/").decode()
         self.assertIn('data-ui-revision="M1.6"', page)
         self.assertIn('viewport-fit=cover', page)
         self.assertIn('href="/mobile.css"', page)
@@ -121,15 +126,32 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(self.response["Cache-Control"], "no-store")
         self.assertIn(b"./mobile.js", self.request("/studio.js"))
 
-    def test_cookie_bootstrap_and_script_isolation(self):
-        self.request("/api/health", headers={"Cookie": None})
-        self.assertIn("__Host-jstp=", self.response["Set-Cookie"])
-        self.assertEqual(self.request("/api/videos", headers={"Cookie":None}), [])
-        other = {"Cookie":self.new_guest()}
+    def test_public_home_does_not_grant_workspace_access(self):
+        anon = {"Cookie": None}
+        for url in ("/", "/index.html", "/home.html"):
+            page = self.request(url, headers=anon)
+            self.assertIn(b'href="/auth/wechat/start"', page)
+            self.assertIn(b"/home.js", page)
+            self.assertNotIn(b"/studio.js", page)
+            self.assertNotIn("Set-Cookie", self.response)
+        for url in ("/studio", "/studio/"):
+            self.request(url, headers=anon, status=302)
+            self.assertEqual(self.response["Location"], "/")
+        self.request("/api/health", headers=anon)
+        self.assertNotIn("Set-Cookie", self.response)
+        self.assertFalse(self.request("/api/session", headers=anon)["authenticated"])
+        for path in ("/api/scripts", "/api/videos", "/api/speech/status", "/api/diagnostics/latest"):
+            self.request(path, headers=anon, status=401)
+        for path in ("/api/scripts", "/api/recordings", "/api/speech/prepare", "/api/speech/start"):
+            self.request(path, "POST", {}, headers=anon, status=401)
+        self.assertFalse((self.server.data / "guests").exists())
+
+    def test_session_and_script_isolation(self):
+        other = {"Cookie": self.new_session()}
         self.assertNotEqual(self.headers["Cookie"], other["Cookie"])
         seed, = self.request("/api/scripts")
         self.assertNotEqual(seed["id"], self.request("/api/scripts", headers=other)[0]["id"])
-        self.assertFalse((self.server.data/"guests").exists())
+        self.assertFalse((self.server.data / "users" / self.account / "studio.sqlite3").exists())
         path = "/api/scripts/" + seed["id"]
         edited = self.request(path, "PUT", {**seed, "title":"甲的试读"})
         self.request(path, "DELETE", {"revision":edited["revision"]}, headers=other, status=409)
@@ -137,9 +159,75 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.request("/api/scripts"), [edited])
         cookie = self.headers["Cookie"]
         broken = cookie[:-1] + ("0" if cookie[-1] != "0" else "1")
-        for value in (broken, cookie + "; " + cookie, "__Host-jstp=../../", None):
-            self.request("/api/scripts", headers={"Cookie":value, "X-JSTP-User":"joysun"}, status=403)
+        for value in (broken, cookie + "; " + cookie, "__Host-jstp-session=../../", "__Host-jstp=../../", None):
+            self.request("/api/scripts", headers={"Cookie":value, "X-JSTP-User":"joysun"}, status=401)
+        same_account = {"Cookie": self.new_session(self.account)}
+        self.assertNotEqual(cookie, same_account["Cookie"])
+        self.assertEqual(self.request("/api/scripts", headers=same_account), [edited])
         self.assertEqual(self.request("/api/scripts"), [edited])
+
+    def trial_workspace(self):
+        # Recreate the cookie and directory issued by the pre-login M1.6 server.
+        nonce = secrets.token_hex(32).encode("ascii")
+        signature = hmac.digest(self.headers["X-JSTP-Key"].encode("ascii"),
+                                b"jstp-guest-v1/" + nonce, "sha256").hex()
+        folder = self.server.data / "guests" / hashlib.sha256(nonce).hexdigest()
+        trial = Store(folder, "旧版试读")
+        script = trial.save_script({"title": "试用台词", "body": "仅用于旧浏览器。"})
+        return "__Host-jstp=" + nonce.decode() + "." + signature, trial, script
+
+    def test_trial_transfer_requires_both_sessions_and_explicit_confirmation(self):
+        legacy, trial, script = self.trial_workspace()
+        take = trial.create_take({"title": "旧版试拍", "mime": "video/webm",
+                                  "width": 1080, "height": 1920, "fps": 30})["id"]
+        trial.write(take, 0, b"trial recording")
+        trial.finish(take, {"count": 1, "duration_ms": 100})
+        url = "/api/import-trial"
+        combined = {"Cookie": self.headers["Cookie"] + "; " + legacy}
+        info = self.request("/api/session", headers=combined)
+        self.assertTrue(info["canImport"])
+        body = {"confirm": True, "sessionTag": info["sessionTag"]}
+
+        self.request("/api/scripts", headers={"Cookie": legacy}, status=401)
+        self.request(url, "POST", body, headers={"Cookie": legacy}, status=401)
+        self.request(url, "POST", body, status=409)
+        invalid = legacy[:-1] + ("0" if legacy[-1] != "0" else "1")
+        for cookie in (invalid, legacy + "; " + legacy):
+            bad = {"Cookie": self.headers["Cookie"] + "; " + cookie}
+            self.assertFalse(self.request("/api/session", headers=bad)["canImport"])
+            self.request(url, "POST", body, headers=bad, status=409)
+        self.request(url, "POST", {"confirm": True}, headers=combined, status=403)
+        self.request(url, "POST", {**body, "sessionTag": "wrong"}, headers=combined, status=403)
+        self.request(url, "POST", {**body, "confirm": False}, headers=combined, status=400)
+        self.request(url, "POST", body, headers={**combined, "Origin": "https://example.org"}, status=403)
+        self.assertIn(script, trial.scripts())
+        self.assertNotIn(script, self.request("/api/scripts", headers=combined))
+        self.assertEqual(self.request("/api/videos", headers=combined), [])
+
+        self.assertTrue(self.request(url, "POST", body, headers=combined)["ok"])
+        self.assertIn("__Host-jstp=;", self.response["Set-Cookie"])
+        self.assertIn("Max-Age=0", self.response["Set-Cookie"])
+        self.assertFalse(trial.root.exists())
+        self.assertFalse(self.request("/api/session", headers=combined)["canImport"])
+        self.request(url, "POST", body, headers=combined, status=409)
+        other = {"Cookie": self.new_session() + "; " + legacy}
+        tag = self.request("/api/session", headers=other)["sessionTag"]
+        self.request(url, "POST", {**body, "sessionTag": tag}, headers=other, status=409)
+        self.assertNotIn(script, self.request("/api/scripts", headers=other))
+        self.assertIn(script, self.request("/api/scripts", headers={"Cookie": self.new_session(self.account)}))
+        self.assertEqual(self.request("/api/videos/" + take + "/file"), b"trial recording")
+
+    def test_trial_transfer_never_overwrites_an_existing_account(self):
+        legacy, trial, script = self.trial_workspace()
+        self.request("/api/scripts", "POST", {"title": "现有台词", "body": "原稿"}, status=201)
+        original = self.request("/api/scripts")
+        combined = {"Cookie": self.headers["Cookie"] + "; " + legacy}
+        info = self.request("/api/session", headers=combined)
+        self.assertFalse(info["canImport"])
+        self.request("/api/import-trial", "POST", {"confirm": True, "sessionTag": info["sessionTag"]},
+                     headers=combined, status=409)
+        self.assertEqual(self.request("/api/scripts"), original)
+        self.assertIn(script, trial.scripts())
 
     def test_only_same_origin_can_change_data(self):
         content = {"title": "试读", "body": "今天晴天。"}
@@ -171,7 +259,11 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(result["bytes"], 9)
         self.assertEqual(result, self.request(path + "/finish", "POST", finish))
         self.assertEqual(self.request("/api/videos"), [result])
-        other = {"Cookie":self.new_guest()}
+        self.request(video, headers={"Cookie": None, "Range": "bytes=0-1"}, status=401)
+        self.request(video + "?download=1", headers={"Cookie": None}, status=401)
+        self.request(path, "DELETE", headers={"Cookie": None}, status=401)
+        self.assertEqual(self.request(video, headers={"Cookie": self.new_session(self.account)}), b"firstlast")
+        other = {"Cookie": self.new_session()}
         self.assertEqual(self.request("/api/videos", headers=other), [])
         self.request(video, headers=other, status=404)
         self.request(video+"?download=1", headers=other, status=404)
@@ -214,7 +306,7 @@ class ServerTests(unittest.TestCase):
 
     def completed_export(self, *args, **kwargs):
         # The client can receive the last byte (particularly for HEAD) just
-        # before the handler's finally releases its per-guest reservation.
+        # before the handler's finally releases its per-account reservation.
         # Serialize comparison requests without retrying any error status.
         body = self.request(*args, **kwargs)
         deadline = time.monotonic()+2
@@ -225,9 +317,9 @@ class ServerTests(unittest.TestCase):
             time.sleep(.001)
         self.fail('diagnostics handler did not release its reservation')
 
-    def test_export_gzip_matches_existing_guest_json(self):
+    def test_export_gzip_matches_existing_account_json(self):
         self.request("/api/scripts", "POST", {"title": "案例", "body": "正文"}, status=201)
-        folder, = (self.server.data / "guests").iterdir()
+        folder = self.server.data / "users" / self.account
         records = folder / "speech_diagnostics"
         records.mkdir()
         sample = {"rows": [{"seq": i, "text": "恢复跟读"} for i in range(250)],
@@ -257,11 +349,12 @@ class ServerTests(unittest.TestCase):
         self.request("/api/scripts", "POST", {"title": "普通", "body": "原样" * 1000},
                      headers={"Accept-Encoding": "gzip"}, status=201)
         self.assertNotIn("Content-Encoding", self.response)
-        self.request(path, headers={"Cookie": None, "Accept-Encoding": "gzip"}, status=403)
+        self.request(path, headers={"Cookie": None, "Accept-Encoding": "gzip"}, status=401)
 
-    def test_one_export_per_guest_until_response_finishes(self):
+    def test_one_export_per_account_until_response_finishes(self):
         path = "/api/diagnostics/latest"
-        other = {"Cookie": self.new_guest()}
+        other = {"Cookie": self.new_session()}
+        same_account = {"Cookie": self.new_session(self.account)}
         entered, release = threading.Event(), threading.Event()
         original = Handler.export_diagnostics
 
@@ -277,6 +370,7 @@ class ServerTests(unittest.TestCase):
                 self.assertTrue(entered.wait(2))
                 self.assertIn("正在导出", self.request(path, status=409)["error"])
                 self.assertEqual(self.response["Retry-After"], "2")
+                self.request(path, headers=same_account, status=409)
                 self.assertIsNone(self.request(path, headers=other)["latest_speech"])
                 self.assertEqual(self.request("/api/health")["instance"], self.server.instance)
             finally:
@@ -363,7 +457,7 @@ class ServerTests(unittest.TestCase):
                                {"lines": script, "alignmentLines": script}, status=201)
         path = "/api/speech/" + started["id"]
         pcm = b"\xdc\x05" * 3200
-        other = {"Cookie":self.new_guest()}
+        other = {"Cookie": self.new_session()}
         self.request(path + "/audio?seq=0", "POST", pcm, headers=other, status=404)
         self.request(path + "/seek", "POST", {"lineIndex":0}, headers=other, status=404)
         self.request(path + "/stop", "POST", headers=other, status=404)

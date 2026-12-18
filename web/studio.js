@@ -1,3 +1,4 @@
+import { workspaceFetch, openSession } from './session.js';
 import { PhoneRows } from './phone-rows.js';
 import { mountWorkspace, compactQuery } from './mobile.js';
 import { StudioMedia } from './media.js';
@@ -33,7 +34,7 @@ async function api(path, method = 'GET', data) {
     });
   const stage = { '/api/health':'health', '/api/speech/status':'status' }[path];
   if (stage) return follower.transport.request(stage,path,init);
-  const res = await fetch(path, init);
+  const res = await workspaceFetch(path, init);
   const json = await res.json();
   if (!res.ok) throw new Error(json.error || '服务请求失败。');
   return json;
@@ -702,6 +703,37 @@ bind('reset', 'click', async () => {
 });
 bind('record', 'click', recordToggle);
 bind('appSwitcher', 'click', () => $('apps').showModal());
+function sessionChanged() {
+  if (media.snapshot().recording || media.snapshot().saving) {
+    notify('登录状态已改变。请先停止录制，并在本机保存录像。', true);
+    return;
+  }
+  location.replace('/?login=expired');
+}
+window.addEventListener('jstp:expired', sessionChanged);
+window.addEventListener('storage', e => { if (e.key === 'jstp.logout') sessionChanged(); });
+window.addEventListener('pageshow', e => {
+  if (e.persisted) void openSession().catch(sessionChanged);
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) void openSession().catch(() => {});
+});
+$('studioHome').addEventListener('click', event => {
+  try { canChangeScript(); }
+  catch (error) {
+    event.preventDefault();
+    $('apps').close();
+    notify(error.message, true);
+  }
+});
+bind('signOut', 'click', async () => {
+  $('apps').close();
+  canChangeScript();
+  await stopPrompt();
+  await api('/auth/logout', 'POST', {});
+  try { localStorage.setItem('jstp.logout', String(Date.now())); } catch {}
+  location.replace('/?login=signedout');
+});
 bind('changeScript', 'click', () => go('scripts'));
 bind('addScript', 'click', () => openEditor());
 bind('editCurrent', 'click', async () => {
@@ -926,6 +958,18 @@ exportButton.addEventListener('click',async(event)=>{
   }
 });
 async function init() {
+  const session = await openSession();
+  if (!session) return;
+  if (session.canImport) {
+    const dialog = $('trial');
+    const choice = new Promise(resolve => dialog.addEventListener('close', resolve, {once:true}));
+    dialog.showModal();
+    await choice;
+    if (dialog.returnValue === 'import') {
+      await api('/api/import-trial', 'POST', {confirm:true, sessionTag:session.sessionTag});
+      notify('试用素材已关联到当前微信账号。');
+    }
+  }
   const health = await api('/api/health');
   if (health.app !== 'joysun.teleprompter.server') throw new Error('服务身份不符。');
   $('connection').classList.add('connected');

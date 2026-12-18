@@ -1,4 +1,4 @@
-"""Guest workspaces served behind the local HTTPS reverse proxy."""
+"""WeChat account workspaces served behind the local HTTPS reverse proxy."""
 import argparse
 import gzip
 import hashlib
@@ -15,17 +15,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
+import jstp_auth as auth
+from jstp_auth import HOST
 from speech.funasr_web_v04310 import VERSION, FunASRError, FunASRWebService
 from storage import Problem, Store
 
 WEB = Path(__file__).resolve().parent / "web"
-HOST = "jstp.joysundigitech.com"
 PORT = 18765
 IDENTITY = "joysun.teleprompter.server"
 KEY = r"([0-9a-f]{32})"
 MIME = {".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".svg": "image/svg+xml"}
 DEMO = "欢迎使用智能提词器。请先编辑台词，选择设备，再开始试读。"
-COOKIE = "__Host-jstp"
+LEGACY_COOKIE = "__Host-jstp"
 
 
 def accepts_gzip(headers):
@@ -101,15 +102,17 @@ class StudioServer(ThreadingHTTPServer):
     daemon_threads = False
     allow_reuse_address = True
 
-    def __init__(self, data, proxy_key, port=PORT):
+    def __init__(self, data, proxy_key, port=PORT, *, credentials=("", "")):
         if len(proxy_key) < 32 or not proxy_key.isascii() or not proxy_key.isalnum():
             raise ValueError("JSTP_PROXY_KEY requires at least 32 ASCII letters or digits")
         self.proxy_key = proxy_key
         # Changes on each service start. Never use this public diagnostic tag
-        # for authentication, session routing or guest workspace selection.
+        # for authentication, session routing or workspace selection.
         self.instance = secrets.token_hex(8)
         self.started_at = time.time()
         self.data = Path(data)
+        self.login = auth.WebsiteLogin(*credentials)
+        auth.initialize(self.data, self.login.appid if self.login.configured else "")
         self._stores = weakref.WeakValueDictionary()
         self._store_lock = threading.Lock()
         self._exports = set()
@@ -148,11 +151,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header("X-JSTP-Instance", self.server.instance)
-        if getattr(self, "issue_cookie", None):
-            self.send_header("Set-Cookie", f"{COOKIE}={self.issue_cookie}; Path=/; "
-                             "Max-Age=31536000; Secure; HttpOnly; SameSite=Lax")
+        for cookie in getattr(self, 'cookies', ()):
+            self.send_header("Set-Cookie", cookie)
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Cache-Control", "no-store")
@@ -181,7 +183,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def check_origin(self):
-        # Only the reverse proxy sees the internal key. No user login is needed.
+        # Check the trusted reverse proxy independently of browser authentication.
         keys = self.headers.get_all("X-JSTP-Key", [])
         if (self.headers.get_all("Host") != [HOST]
                 or self.headers.get_all("X-Forwarded-Proto") != ["https"]
@@ -195,24 +197,46 @@ class Handler(BaseHTTPRequestHandler):
         if writing and self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
             raise Problem(403, "请从当前工作台操作。")
 
-    def guest_folder(self, bootstrap=False):
-        def sign(value):
-            return hmac.digest(self.server.proxy_key.encode("ascii"),
-                               b"jstp-guest-v1/" + value.encode("ascii"), "sha256").hex()
+    def set_cookie(self, name, value="", age=0):
+        self.cookies.append(f"{name}={value}; Path=/; Max-Age={age}; Secure; HttpOnly; SameSite=Lax")
 
-        values = [item.strip().partition("=")[2]
-                  for header in self.headers.get_all("Cookie", [])
-                  for item in header.split(";") if item.strip().startswith(COOKIE + "=")]
-        raw = values[0] if len(values) == 1 else ""
+    def redirect(self, target):
+        self.send_response(302)
+        self.send_header("Location", target)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def legacy_folder(self):
+        # Old signed browser cookies authorize an explicit, one-time transfer only.
+        raw = auth.cookie(self.headers, LEGACY_COOKIE)
         nonce, _, signature = raw.partition(".")
-        if not (re.fullmatch("[0-9a-f]{64}", nonce) and signature.isascii()
-                and hmac.compare_digest(signature, sign(nonce))):
-            if not bootstrap:
-                return None
-            nonce = secrets.token_hex(32)
-            self.issue_cookie = nonce + "." + sign(nonce)
-        # Never use a client-provided path or store the cookie itself on disk.
-        return self.server.data / "guests" / hashlib.sha256(nonce.encode()).hexdigest()
+        if not auth.KEY.fullmatch(nonce) or not auth.KEY.fullmatch(signature):
+            return None
+        expected = hmac.digest(self.server.proxy_key.encode("ascii"),
+                               b"jstp-guest-v1/" + nonce.encode("ascii"), "sha256").hex()
+        if not hmac.compare_digest(signature, expected):
+            return None
+        path = self.server.data / "guests" / auth.digest(nonce)
+        if not path.is_symlink() and (path / "studio.sqlite3").is_file():
+            return path
+        return None
+
+    def login_callback(self, query):
+        login = self.server.login
+        state = query.get("state", [])
+        verifier = auth.cookie(self.headers, auth.LOGIN_COOKIE)
+        if len(state) != 1 or not login.consume(state[0], verifier):
+            return self.redirect("/?login=expired")
+        self.set_cookie(auth.LOGIN_COOKIE)
+        codes = query.get("code", [])
+        if not codes or codes == [""] or "error" in query:
+            return self.redirect("/?login=cancelled")
+        account = login.exchange(codes[0]) if len(codes) == 1 else None
+        if not account:
+            return self.redirect("/?login=failed")
+        token = auth.issue_session(self.server.data, account)
+        self.set_cookie(auth.SESSION_COOKIE, token, auth.SESSION_TTL)
+        return self.redirect("/studio/")
 
     def body(self, maxbytes):
         lengths = self.headers.get_all("Content-Length", [])
@@ -285,7 +309,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def handle_request(self):
-        self.issue_cookie = None
+        self.cookies = []
         try:
             self.check_origin()
             self.route()
@@ -332,26 +356,70 @@ class Handler(BaseHTTPRequestHandler):
         m = self.command
         get = m in ("GET", "HEAD")
         if p == "/api/health" and get:
-            self.guest_folder(bootstrap=True)
-            return self.reply({"app": IDENTITY, "version": VERSION, "access": "guest",
-                               "instance": s.instance})
+            return self.reply({"app": IDENTITY, "version": VERSION, "access": "wechat",
+                               "configured": s.login.configured, "instance": s.instance})
+        if get and p in ("/", "/index.html", "/home.html"):
+            return self.file(WEB / "home.html", MIME[".html"])
+        if get and re.fullmatch(r"/[a-zA-Z0-9_][-a-zA-Z0-9_.]*", p):
+            path = WEB / p[1:]
+            if path.suffix in MIME and path.suffix != ".html":
+                return self.file(path, MIME[path.suffix])
+
+        token = auth.cookie(self.headers, auth.SESSION_COOKIE)
+        account = auth.account_for(s.data, token)
+        folder = s.data / "users" / account if account else None
+        tag = auth.digest("tab/" + token)[:24] if account else ""
+        # A stale workbench (including pre-login builds) must never write
+        # material using the new cookies left by a different tab.
+        tags = self.headers.get_all("X-JSTP-Session", [])
+        if (tags or (account and not get)) and tags != [tag]:
+            raise Problem(401, "登录状态已更改，请重新打开工作台。")
+        if m == "GET" and p in ("/auth/wechat/start", "/auth/wechat/callback"):
+            if account:
+                return self.redirect("/studio/")
+            if not s.login.configured:
+                return self.redirect("/?login=unavailable")
+            if p == "/auth/wechat/callback":
+                return self.login_callback(parse_qs(url.query, keep_blank_values=True))
+            target, verifier = s.login.begin()
+            self.set_cookie(auth.LOGIN_COOKIE, verifier, auth.LOGIN_TTL)
+            return self.redirect(target)
+        if p == "/auth/logout" and m == "POST":
+            self.payload()
+            auth.revoke_session(s.data, token)
+            self.set_cookie(auth.SESSION_COOKIE)
+            self.set_cookie(auth.LOGIN_COOKIE)
+            return self.reply({"ok": True})
+        if p == "/api/session" and get:
+            return self.reply({"authenticated": bool(account), "configured": s.login.configured,
+                               "sessionTag": tag,
+                               "canImport": bool(folder and not folder.exists() and self.legacy_folder())})
+        if p in ("/studio", "/studio/") and get:
+            if not account:
+                return self.redirect("/")
+            return self.file(WEB / "index.html", MIME[".html"])
+        if not p.startswith("/api/"):
+            raise Problem(404, "找不到这个接口。")
+        if not account:
+            raise Problem(401, "登录已过期，请返回首页重新扫码。")
+        if p == "/api/import-trial" and m == "POST":
+            transfer = self.payload()
+            if transfer.get("sessionTag") != tag:
+                raise Problem(403, "请在当前账号下确认关联。")
+            if transfer.get("confirm") is not True:
+                raise Problem(400, "请先确认关联本机试用素材。")
+            with s._store_lock:
+                previous = self.legacy_folder()
+                if not previous or folder.exists():
+                    raise Problem(409, "没有可关联的试用素材，或当前账号已有工作区。")
+                folder.parent.mkdir(exist_ok=True, mode=0o700)
+                previous.rename(folder)
+            self.set_cookie(LEGACY_COOKIE)
+            return self.reply({"ok": True})
         if p == "/api/speech/status" and get:
             return self.reply(s.funasr.status())
         if p == "/api/speech/prepare" and m == "POST":
             return self.reply(s.funasr.prepare())
-        if get and (p == "/" or re.fullmatch(r"/[a-zA-Z0-9_][-a-zA-Z0-9_.]*", p)):
-            path = WEB / (p[1:] or "index.html")
-            if path.suffix in MIME:
-                if path.name == "index.html":
-                    self.guest_folder(bootstrap=True)
-                return self.file(path, MIME[path.suffix])
-        if not p.startswith("/api/"):
-            raise Problem(404, "找不到这个接口。")
-        folder = self.guest_folder()
-        if folder is None:
-            if get and p == "/api/videos":
-                return self.reply([])
-            raise Problem(403, "请允许本站使用 Cookie 后刷新工作台。")
         # Read-only visits don't need to allocate a SQLite database.
         if p == "/api/scripts" and get and not (folder / "studio.sqlite3").exists():
             return self.reply([s.demo(folder)])
@@ -390,7 +458,7 @@ class Handler(BaseHTTPRequestHandler):
             path = store.videos / (row["id"] + "." + suffix)
             return self.file(path, row["mime"], row["bytes"], row["title"] + "." + row["ext"] if "download" in q else None)
         if p == "/api/diagnostics/latest" and get:
-            # Reserve just this guest through the response write. No shared lock
+            # Reserve just this account through the response write. No shared lock
             # is held while reading the file, encoding it or serving a slow client.
             with s._export_lock:
                 busy = folder in s._exports
@@ -443,7 +511,8 @@ def main():
     data = Path(os.environ.get("JSTP_DATA_DIR", "/var/lib/jstp/data"))
     if not data.is_absolute() or data.resolve().is_relative_to(WEB):
         raise SystemExit("JSTP_DATA_DIR must be an absolute directory outside web/")
-    with StudioServer(data, os.environ.pop("JSTP_PROXY_KEY", "")) as server:
+    credentials = (os.environ.pop("JSTP_WECHAT_APP_ID", ""), os.environ.pop("JSTP_WECHAT_APP_SECRET", ""))
+    with StudioServer(data, os.environ.pop("JSTP_PROXY_KEY", ""), credentials=credentials) as server:
         print(f"JoySun Teleprompter {VERSION} serving {HOST} on loopback port {PORT} instance={server.instance}", flush=True)
         try:
             signal.signal(signal.SIGTERM, signal.default_int_handler)

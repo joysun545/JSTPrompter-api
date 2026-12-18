@@ -2,13 +2,15 @@
 import contextlib
 import gzip
 import io
+import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from deploy import jstp as d
+from deploy.session import probe_session
 
 
 DUMP = """# configuration file /etc/nginx/nginx.conf:
@@ -116,25 +118,125 @@ class Plan(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "gzip"):
                 check()
 
-    def test_verify_requires_guest_backend_and_empty_initial_video_list(self):
-        health = (200, '{"app":"joysun.teleprompter.server","access":"guest","instance":"worker1"}')
-        homepage = (200, '<script src="/studio.js"></script>')
+    def test_verify_requires_auth_and_empty_initial_video_list(self):
+        health = (200, '{"app":"joysun.teleprompter.server","access":"wechat","instance":"worker1","configured":false}')
+        studio = (200, '<script src="/studio.js"></script>')
         with contextlib.redirect_stdout(io.StringIO()), patch.object(d.time, "sleep"), \
+                patch.object(d, "wechat_id", return_value=None), patch.object(d, "check_login"), \
+                patch.object(d, "probe_login", return_value=contextlib.nullcontext("private")), \
                 patch.object(d, "old_routes", return_value={}), patch.object(d, "request") as req, \
                 patch.object(d, "check_stream") as stream, patch.object(d, "run"):
-            req.side_effect = [health, homepage, (200, "[]"), (200, '{"ready":true}')]
+            req.side_effect = [health, studio, (200, "[]"), (200, '{"ready":true}')]
             d.verify({})
-            stream.assert_called_once_with("worker1")
+            stream.assert_called_once_with("worker1", "private")
             self.assertEqual([c.args[1] for c in req.call_args_list],
-                             ["/api/health", "/", "/api/videos", "/api/speech/prepare"])
-            req.side_effect = [health, homepage, (200, '[{"id":"unexpected"}]')]
+                             ["/api/health", "/studio/", "/api/videos", "/api/speech/prepare"])
+            self.assertTrue(all(c.kwargs["guest"] == "private" for c in req.call_args_list[1:]))
+            req.side_effect = [health, studio, (200, '[{"id":"unexpected"}]')]
             with self.assertRaisesRegex(RuntimeError, "隔离"):
                 d.verify({})
             req.side_effect = None
-            for bad in [(401, ""), (200, '{"app":"joysun.teleprompter.server"}')]:
+            for bad in [(401, ""), (200, '{"app":"joysun.teleprompter.server","access":"guest"}')]:
                 req.return_value = bad
-                with self.assertRaisesRegex(RuntimeError, "免登录"):
+                with self.assertRaisesRegex(RuntimeError, "微信登录"):
                     d.verify({})
+
+    def test_login_guard_and_wechat_destination(self):
+        appid = "wx" + "1" * 16
+        homepage = (200, '<a href="/auth/wechat/start">登录</a><script src="/home.js"></script>')
+        login = ("https://open.weixin.qq.com/connect/qrconnect?appid=" + appid +
+                 "&scope=snsapi_login&response_type=code&state=ok&redirect_uri=" +
+                 d.ORIGIN + "/auth/wechat/callback#wechat_redirect")
+        baseline = [homepage, (302, d.ORIGIN + "/")] + [(401, "")]*4
+        with patch.object(d, "request") as req, contextlib.redirect_stdout(io.StringIO()):
+            req.side_effect = baseline
+            d.check_login(None)
+            req.side_effect = baseline + [(302, login)]
+            d.check_login(appid)
+            req.side_effect = baseline[:-1] + [(200, "")]
+            with self.assertRaisesRegex(RuntimeError, "匿名访问"):
+                d.check_login(appid)
+            for bad in (login.replace(d.HOST, "example.com"), login.replace(appid, "other"),
+                        login.replace("open.weixin.qq.com", "open.weixin.qq.com.example.com")):
+                req.side_effect = baseline + [(302, bad)]
+                with self.assertRaisesRegex(RuntimeError, "扫码登录"):
+                    d.check_login(appid)
+
+    def test_wechat_config_no_echo_no_overwrite(self):
+        appid = "wx" + "1" * 16
+        secret = "2" * 32
+        with tempfile.TemporaryDirectory() as tmp, patch.object(d, "CONF", Path(tmp)), \
+                patch("builtins.open", return_value=io.StringIO(appid + "\n")), \
+                patch.object(d.getpass, "getpass", return_value=secret) as prompt, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            (d.CONF / "owner").touch()
+            with self.assertRaisesRegex(RuntimeError, "wechat"):
+                d.wechat_id()
+            self.assertIsNone(d.wechat_id(True))
+            d.configure_wechat()
+            d.configure_wechat()
+            prompt.assert_called_once()
+            self.assertNotIn(secret, out.getvalue())
+            self.assertEqual(d.wechat_id(), appid)
+            config = d.CONF / "wechat.env"
+            self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+            config.chmod(0o644)
+            with self.assertRaisesRegex(RuntimeError, "600"):
+                d.wechat_id(True)
+            for key, value in [(appid, "abc"), ("not-wechat", secret)]:
+                with self.assertRaises(RuntimeError):
+                    d.validate_credentials(key, value)
+
+    def test_reenter_wechat_secret_requires_explicit_switch_for_another_app(self):
+        appid, secret = "wx" + "1" * 16, "2" * 32
+        with tempfile.TemporaryDirectory() as tmp, patch.object(d, "CONF", Path(tmp)), \
+                patch.object(d.getpass, "getpass", return_value="3" * 32), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            (d.CONF / "owner").touch()
+            cfg = d.CONF / "wechat.env"
+            d.atomic(cfg, f"JSTP_WECHAT_APP_ID={appid}\nJSTP_WECHAT_APP_SECRET={secret}\n")
+            with patch("builtins.open", return_value=io.StringIO("wx" + "4" * 16 + "\n\n")):
+                with self.assertRaisesRegex(RuntimeError, "取消"):
+                    d.configure_wechat(True)
+                self.assertIn(secret, cfg.read_text())
+            with patch("builtins.open", return_value=io.StringIO(appid + "\n")):
+                d.configure_wechat(True)
+            self.assertIn("3" * 32, cfg.read_text())
+            self.assertTrue((d.CONF / "wechat.reload").is_file())
+            backup, = d.CONF.glob("wechat.env.backup-*")
+            self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+            self.assertIn(secret, backup.read_text())
+            self.assertNotIn(secret, out.getvalue())
+            self.assertNotIn("3" * 32, out.getvalue())
+
+    def test_probe_session_revoked_on_disconnect_and_diagnostics_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data, auth = Path(tmp), MagicMock()
+            auth.issue_session.return_value = "3"*64
+            reader, out = MagicMock(), io.StringIO()
+            reader.read.side_effect = BrokenPipeError()
+            with self.assertRaises(BrokenPipeError):
+                probe_session(data, auth, reader, out)
+            self.assertEqual(out.getvalue().strip(), auth.issue_session.return_value)
+            self.assertRegex(auth.issue_session.call_args.args[1], "^[0-9a-f]{64}$")
+            self.assertLessEqual(auth.issue_session.call_args.kwargs["lifetime"], 1200)
+            auth.revoke_session.assert_called_once_with(data, auth.issue_session.return_value)
+            self.assertEqual(list((data / "users").iterdir()), [])
+
+    def test_probe_jar_token_only_in_private_file(self):
+        session = (200, json.dumps({"authenticated": True, "sessionTag": "1"*24}))
+        with patch.object(d.sp, "Popen") as popen, patch.object(d, "request", return_value=session):
+            process = popen.return_value.__enter__.return_value
+            token = "4" * 64
+            process.stdout.readline.return_value = token + "\n"
+            process.returncode = 0
+            with d.probe_login() as folder:
+                jar = folder / "cookies"
+                self.assertEqual(jar.stat().st_mode & 0o777, 0o600)
+                self.assertIn("__Host-jstp-session\t" + token, jar.read_text())
+                self.assertIn("X-JSTP-Session: " + "1"*24, (folder / "session-header").read_text())
+                self.assertNotIn(token, str(popen.call_args))
+            self.assertFalse(folder.exists())
 
     def test_stream_check_rejects_restart_and_gateway_error(self):
         with patch.object(d, "request") as req:
@@ -177,7 +279,8 @@ class Plan(unittest.TestCase):
     def test_check_other_hosts_even_if_status_is_identical(self):
         with contextlib.redirect_stdout(io.StringIO()), \
                 patch.object(d, "OLD", [("old.example", "/")]), patch.object(d, "LEGACY", []), \
-                patch.object(d, "run", side_effect=["webLogin\n200|text/html|", "other\n200|text/html|"]):
+                patch.object(d, "run", side_effect=["webLogin\n200|text/html|", "www\n200|text/html|",
+                                                   "other\n200|text/html|", "www\n200|text/html|"]):
             self.assertNotEqual(d.old_routes(), d.old_routes())
 
 
@@ -202,6 +305,7 @@ class Transaction(unittest.TestCase):
             CURRENT=self.app / "current", HOOK=root / "hook", UNIT=root / "unit", SITES=[self.site]))
         stack.enter_context(patch.object(d, "run"))
         stack.enter_context(patch.object(d, "workspace"))
+        stack.enter_context(patch.object(d, "wechat_id", return_value="wx" + "1"*16))
         stack.enter_context(patch.object(d, "stage", return_value=self.new))
         stack.enter_context(patch.object(d, "setup_https",
             side_effect=lambda site, v6: d.sitesafe(site, d.render(v6, True))))
@@ -263,3 +367,16 @@ class Transaction(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "rollback"):
             d.install(self.site, set(), {})
         self.verify.assert_not_called()
+
+    def test_same_revision_activates_credentials_only_when_needed(self):
+        d.point(self.new)
+        self.site.touch()
+        d.UNIT.touch()
+        marker = self.conf / "wechat.reload"
+        marker.touch()
+        d.install(self.site, set(), {})
+        d.run.assert_called_once_with("systemctl", "restart", "jstp")
+        self.assertFalse(marker.exists())
+        d.run.reset_mock()
+        d.install(self.site, set(), {})
+        d.run.assert_not_called()

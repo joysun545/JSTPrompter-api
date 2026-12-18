@@ -1003,3 +1003,16 @@ dialog::backdrop {
   content: '↗';
   color: var(--lime);
 }
+#apps .account-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  padding: 10px 0;
+}
+#apps #studioHome { margin: 0; color: var(--lime); }
+#apps #studioHome::after { content: none; }
+#signOut { padding: 11px; color: var(--muted); }
+#signOut:hover { color: var(--ink); }
+#trial p { line-height: 1.7; color: var(--muted); }
+#trial .modalfoot { flex-wrap: wrap; justify-content: flex-end; gap: 12px; }

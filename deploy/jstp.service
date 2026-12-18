@@ -23,6 +23,7 @@ Environment=OPENBLAS_NUM_THREADS=1
 Environment=MALLOC_ARENA_MAX=2
 EnvironmentFile=/etc/jstp/secret.env
 EnvironmentFile=-/etc/jstp/options.env
+EnvironmentFile=-/etc/jstp/wechat.env
 ExecStart=/opt/jstp/current/venv/bin/python -B server.py
 Restart=on-failure
 RestartSec=5

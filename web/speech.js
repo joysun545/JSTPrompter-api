@@ -1,3 +1,4 @@
+import { workspaceFetch } from './session.js';
 import {Continuity} from './continuity.js';
 import {validateUnconfirmedNumbers} from './row-layout.js';
 
@@ -80,7 +81,7 @@ class SpeechTransport {
     const event={time:Date.now(),stage,seq,attempt,status:null,instance:null};
     let problem=null;
     try {
-      const response=await fetch(url,{method:"POST",cache:"no-store",...options});
+      const response=await workspaceFetch(url,{method:"POST",cache:"no-store",...options});
       event.status=response.status ?? null;
       const instance=response.headers?.get("X-JSTP-Instance");
       if(typeof instance==="string" && /^[0-9a-f]{16}$/i.test(instance)) {

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#f4f1e8">
+    <title>JSTP · 智能提词器 | JoySun DigiTech</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/home-brand.css">
+    <link rel="stylesheet" href="/home.css">
+    <script src="/home.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="https://www.joysundigitech.com/" aria-label="返回周山数字科技门户">
+        <span aria-hidden="true" class="mark topmark">
+          <span class="mask blue"><span class="disk"></span></span>
+          <span class="mask orange"><span class="disk"></span></span>
+        </span>
+        <span class="brand-text"><strong>JoySun DigiTech</strong><span>周山数字科技</span></span>
+      </a>
+      <a class="product" href="/" aria-current="page">
+        <img src="/favicon.svg" width="26" height="26" alt="">
+        <span><b>JSTP</b><small>智能提词器</small></span>
+      </a>
+      <nav aria-label="账户">
+        <a href="/auth/wechat/start" data-login>登录/注册</a>
+        <button id="logout" type="button" hidden>退出登录</button>
+      </nav>
+    </header>
+    <main>
+      <section class="copy" aria-labelledby="headline">
+        <h1 id="headline">看着镜头，<br><span>从容开口。</span></h1>
+        <p>台词跟着你的语速滚动，边说边录。</p>
+        <a class="enter" href="/auth/wechat/start" data-login>
+          <svg viewBox="0 0 28 24" aria-hidden="true" fill="currentColor" fill-rule="evenodd">
+            <path d="M19.6 8.3C18.8 4 14.8 1 9.9 1 4.5 1 .3 4.7.3 9.1c0 2.5 1.4 4.8 3.7 6.4l-.9 3.2 3.5-1.9a12 12 0 0 0 3.9.5 7 7 0 0 1-.3-2c0-4.1 4.2-7.3 9.4-7zM5.5 6.8a1.25 1.25 0 1 0 2.5 0 1.25 1.25 0 0 0-2.5 0m6.5 0a1.25 1.25 0 1 0 2.5 0 1.25 1.25 0 0 0-2.5 0"/>
+            <path d="M19.5 9.2c4.6 0 8.2 3 8.2 6.6 0 2.1-1.3 4-3.1 5.2l.6 2.6-2.9-1.5a10 10 0 0 1-2.8.4c-4.6 0-8.2-3-8.2-6.7s3.6-6.6 8.2-6.6m-3.8 4.5a1 1 0 1 0 2 0 1 1 0 0 0-2 0m5.6 0a1 1 0 1 0 2 0 1 1 0 0 0-2 0"/>
+          </svg>
+          微信扫码登录
+        </a>
+        <a class="enter" id="studio" href="/studio/" hidden>进入工作台 <span aria-hidden="true">→</span></a>
+        <p id="notice" role="status"></p>
+      </section>
+      <section class="example" aria-label="提词播放示例">
+        <div class="monitor">
+          <div class="screen">
+            <div class="screen-title">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 3H3v6M15 3h6v6M3 15v6h6m6 0h6v-6M8 12h8m-4-4v8"/>
+              </svg>
+              提词预览
+              <span id="clock">00:00:00</span>
+            </div>
+            <div class="script">
+              <ol id="lines">
+                <li class="active">欢迎来到我的工作室。</li>
+                <li>今天，想和你分享</li>
+                <li>一个关于镜头的故事。</li>
+                <li>第一次站在镜头前，</li>
+                <li>我紧张得说不出话。</li>
+                <li>后来，我把镜头想成</li>
+                <li>一位熟悉的老朋友。</li>
+                <li>下一句，自然就来了。</li>
+              </ol>
+            </div>
+            <div class="controls" hidden>
+              <button id="play" type="button">
+                <svg viewBox="0 0 20 20" aria-hidden="true">
+                  <path id="play-icon" fill="currentColor" stroke="none" d="M5 2 18 10 5 18Z"/>
+                  <path id="pause-icon" d="M6 3v14M14 3v14" stroke-width="3" hidden="hidden"/>
+                </svg>
+                <span id="play-label">播放示例</span>
+              </button>
+              <input type="range" id="seek" min="0" max="100" value="0" step="1" aria-label="示例进度">
+              <button id="restart" type="button" aria-label="回到开头" title="回到开头">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 10a8 8 0 1 1 1.2 7M4 4v6h6"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

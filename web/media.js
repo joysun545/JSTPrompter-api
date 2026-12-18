@@ -1,3 +1,4 @@
+import { workspaceFetch } from './session.js';
 import {compactQuery} from './mobile.js';
 // Capture happens in the browser. Only the clean recording is uploaded, never the prompt UI.
 const preferredDevices = 'joysun.capture.devices.v1';
@@ -102,7 +103,7 @@ async function request(path, options = {}, timeout = 18000) {
   if (parent?.aborted) controller.abort();
   const timer = setTimeout(abort, timeout);
   try {
-    const response = await fetch(path, {...options, signal: controller.signal});
+    const response = await workspaceFetch(path, {...options, signal: controller.signal});
     if (!response.ok) {
       const problem = await response.json().catch(() => null);
       const detail = problem?.error || problem?.detail;

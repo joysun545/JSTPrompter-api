@@ -274,7 +274,7 @@
             </button>
           </div>
         </div>
-        <p class="hint guest-note">访客素材保存在服务器，当前浏览器通过 Cookie 访问。清除 Cookie 或更换浏览器后将看不到原素材，请及时下载录像。</p>
+        <p class="hint guest-note">台词和录像保存在当前微信账号的工作台中。换设备后，使用同一微信扫码即可查看。</p>
         <div id="libraryList"></div>
       </section>
     </main>
@@ -285,10 +285,25 @@
         <h2 id="appsTitle">JoySun 应用导航</h2>
         <button type="button" class="iconbtn" data-close="apps" aria-label="关闭"><i data-i="x"></i></button>
       </div>
-      <a href="https://joysundigitech.com/" target="_blank" rel="noopener noreferrer">周山数字科技</a>
+      <div class="account-actions">
+        <a href="/" id="studioHome">提词器首页</a>
+        <button id="signOut" type="button">退出登录</button>
+      </div>
+      <a href="https://www.joysundigitech.com/" target="_blank" rel="noopener noreferrer">周山数字科技</a>
       <a href="https://pldp.joysundigitech.com/" target="_blank" rel="noopener noreferrer">产品生命周期数据平台</a>
       <a href="https://oicp.joysundigitech.com/oicp/" target="_blank" rel="noopener noreferrer">油茶产业链平台</a>
       <a href="https://ebook.joysundigitech.com/ebook/" target="_blank" rel="noopener noreferrer">电子书</a>
+    </dialog>
+    <dialog id="trial" aria-labelledby="trialTitle">
+      <form method="dialog">
+        <div class="modalhead"><h2 id="trialTitle">找到本浏览器的试用素材</h2></div>
+        <p>确认这些台词和录像属于你后，可将它们转入当前微信账号。关联后，换设备用同一微信登录也能查看。</p>
+        <p>共用设备请先核实归属。跳过后如在此账号创建了素材，系统将不再自动关联旧工作区。</p>
+        <div class="modalfoot">
+          <button class="button" value="skip" autofocus>本次跳过</button>
+          <button class="button light" value="import">确认关联</button>
+        </div>
+      </form>
     </dialog>
     <dialog id="editor">
       <form id="editForm">
