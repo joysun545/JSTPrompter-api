@@ -142,23 +142,44 @@ class Plan(unittest.TestCase):
                     d.verify({})
 
     def test_login_guard_and_wechat_destination(self):
+        from urllib.parse import urlencode
+
         appid = "wx" + "1" * 16
-        homepage = (200, '<a href="/auth/wechat/start">登录</a><script src="/home.js"></script>')
-        login = ("https://open.weixin.qq.com/connect/qrconnect?appid=" + appid +
-                 "&scope=snsapi_login&response_type=code&state=ok&redirect_uri=" +
-                 d.ORIGIN + "/auth/wechat/callback#wechat_redirect")
+        homepage = (200, '<button type="button" id="login">登录/注册</button>'
+                         '<div id="loginPanel" hidden></div><script src="/home.js"></script>')
+        state = "cf" * 24
+        params = dict(appid=appid, scope="snsapi_login", response_type="code", state=state,
+                      redirect_uri=d.ORIGIN + "/auth/wechat/callback?embedded=1",
+                      login_type="jssdk", self_redirect="true")
+        login = "https://open.weixin.qq.com/connect/qrconnect?" + urlencode(params) + "#wechat_redirect"
         baseline = [homepage, (302, d.ORIGIN + "/")] + [(401, "")]*4
         with patch.object(d, "request") as req, contextlib.redirect_stdout(io.StringIO()):
             req.side_effect = baseline
             d.check_login(None)
-            req.side_effect = baseline + [(302, login)]
+            req.side_effect = baseline + [(200, json.dumps({"url": login}))]
             d.check_login(appid)
+            req.assert_called_with(d.HOST, "/auth/wechat/qr", data={})
             req.side_effect = baseline[:-1] + [(200, "")]
             with self.assertRaisesRegex(RuntimeError, "匿名访问"):
                 d.check_login(appid)
+            html = homepage[1]
+            for bad in (html.replace('id="loginPanel"', ''), html.replace('<button', '<a'),
+                        html + '<button id="login">登录</button>', html + '<a data-login>登录</a>',
+                        html + '<a href="/auth/wechat/start">登录</a>', html.replace('/home.js', '')):
+                req.side_effect = [(200, bad)]
+                with self.assertRaisesRegex(RuntimeError, "首页登录按钮"):
+                    d.check_login(None)
+            for bad in [(302, login), (200, "wrong"), (200, "[]"), (200, '{"url":42}')]:
+                req.side_effect = baseline + [bad]
+                with self.assertRaisesRegex(RuntimeError, "扫码登录"):
+                    d.check_login(appid)
             for bad in (login.replace(d.HOST, "example.com"), login.replace(appid, "other"),
+                        login.replace("jssdk", "other"), login.replace("true", "false"),
+                        login.replace("snsapi_login", "snsapi_base"), login.replace("code", "token"),
+                        login.replace("%3Fembedded%3D1", ""), login.replace(state, state.upper()),
+                        login.replace(state, state[:-1]), login.replace(state, state + "&state="),
                         login.replace("open.weixin.qq.com", "open.weixin.qq.com.example.com")):
-                req.side_effect = baseline + [(302, bad)]
+                req.side_effect = baseline + [(200, json.dumps({"url": bad}))]
                 with self.assertRaisesRegex(RuntimeError, "扫码登录"):
                     d.check_login(appid)
 

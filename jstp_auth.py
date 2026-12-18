@@ -110,7 +110,7 @@ class WebsiteLogin:
         self._pending = OrderedDict()
         self._lock = threading.Lock()
 
-    def begin(self):
+    def begin(self, *, embedded=False):
         if not self.configured:
             raise ValueError("Website login not configured")
         state, verifier = secrets.token_hex(24), secrets.token_hex(32)
@@ -120,9 +120,14 @@ class WebsiteLogin:
                                      next(iter(self._pending.values()))[0] <= now):
                 self._pending.popitem(last=False)
             self._pending[state] = (now + LOGIN_TTL, digest(verifier))
-        params = urlencode({"appid": self.appid, "redirect_uri": CALLBACK, "response_type": "code",
-                            "scope": "snsapi_login", "state": state})
-        return "https://open.weixin.qq.com/connect/qrconnect?" + params + "#wechat_redirect", verifier
+        params = {"appid": self.appid, "redirect_uri": CALLBACK, "response_type": "code",
+                  "scope": "snsapi_login", "state": state}
+        if embedded:
+            # WeChat's website widget redirects only its frame. The top-level
+            # page completes the exchange using its own first-party cookies.
+            params.update(redirect_uri=CALLBACK + "?embedded=1", login_type="jssdk",
+                          self_redirect="true", style="black")
+        return "https://open.weixin.qq.com/connect/qrconnect?" + urlencode(params) + "#wechat_redirect", verifier
 
     def consume(self, state, verifier):
         if not self.configured or not KEY.fullmatch(verifier):

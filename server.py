@@ -155,13 +155,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", cookie)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("X-Frame-Options", "DENY")
+        bridge = getattr(self, "page", None) == "wechat-bridge"
+        self.send_header("X-Frame-Options", "SAMEORIGIN" if bridge else "DENY")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; "
-                         "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
-                         "media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; "
-                         "object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        if bridge:
+            policy = ("default-src 'none'; frame-ancestors 'self'; base-uri 'none'; "
+                      "form-action 'none'; sandbox allow-same-origin")
+        else:
+            frames = "'self' https://open.weixin.qq.com" if getattr(self, "page", None) == "home" else "'none'"
+            policy = ("default-src 'self'; script-src 'self'; "
+                      "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+                      "media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; "
+                      f"frame-src {frames}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header("Content-Security-Policy", policy)
         super().end_headers()
 
     def reply(self, data, status=200, *, allow_gzip=False, retry_after=None):
@@ -226,17 +233,29 @@ class Handler(BaseHTTPRequestHandler):
         state = query.get("state", [])
         verifier = auth.cookie(self.headers, auth.LOGIN_COOKIE)
         if len(state) != 1 or not login.consume(state[0], verifier):
-            return self.redirect("/?login=expired")
+            return "expired"
         self.set_cookie(auth.LOGIN_COOKIE)
         codes = query.get("code", [])
         if not codes or codes == [""] or "error" in query:
-            return self.redirect("/?login=cancelled")
+            return "cancelled"
         account = login.exchange(codes[0]) if len(codes) == 1 else None
         if not account:
-            return self.redirect("/?login=failed")
+            return "failed"
         token = auth.issue_session(self.server.data, account)
         self.set_cookie(auth.SESSION_COOKIE, token, auth.SESSION_TTL)
-        return self.redirect("/studio/")
+        return None
+
+    def login_bridge(self):
+        # The parent reads the same-origin frame URL on load. Never reflect
+        # parameters, issue cookies or depend on cookies inside the iframe.
+        self.page = "wechat-bridge"
+        body = b'<!doctype html><meta charset="utf-8"><title>JSTP</title>'
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def body(self, maxbytes):
         lengths = self.headers.get_all("Content-Length", [])
@@ -310,6 +329,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_request(self):
         self.cookies = []
+        self.page = None
         try:
             self.check_origin()
             self.route()
@@ -359,7 +379,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"app": IDENTITY, "version": VERSION, "access": "wechat",
                                "configured": s.login.configured, "instance": s.instance})
         if get and p in ("/", "/index.html", "/home.html"):
+            self.page = "home"
             return self.file(WEB / "home.html", MIME[".html"])
+        if get and p == "/auth/wechat/callback" and q.get("embedded") == ["1"]:
+            return self.login_bridge()
         if get and re.fullmatch(r"/[a-zA-Z0-9_][-a-zA-Z0-9_.]*", p):
             path = WEB / p[1:]
             if path.suffix in MIME and path.suffix != ".html":
@@ -374,13 +397,28 @@ class Handler(BaseHTTPRequestHandler):
         tags = self.headers.get_all("X-JSTP-Session", [])
         if (tags or (account and not get)) and tags != [tag]:
             raise Problem(401, "登录状态已更改，请重新打开工作台。")
+        if m == "POST" and p in ("/auth/wechat/qr", "/auth/wechat/callback"):
+            data = self.payload()
+            if account:
+                return self.reply({"authenticated": True})
+            if not s.login.configured:
+                return self.reply({"error": "unavailable"}, 503)
+            if p == "/auth/wechat/qr":
+                target, verifier = s.login.begin(embedded=True)
+                self.set_cookie(auth.LOGIN_COOKIE, verifier, auth.LOGIN_TTL)
+                return self.reply({"url": target, "expiresIn": auth.LOGIN_TTL})
+            if not all(isinstance(data.get(k, ""), str) for k in ("code", "state")):
+                raise Problem(400, "登录参数无效。")
+            error = self.login_callback({"state": [data.get("state", "")], "code": [data.get("code", "")]})
+            return self.reply({"error": error} if error else {"authenticated": True})
         if m == "GET" and p in ("/auth/wechat/start", "/auth/wechat/callback"):
             if account:
                 return self.redirect("/studio/")
             if not s.login.configured:
                 return self.redirect("/?login=unavailable")
             if p == "/auth/wechat/callback":
-                return self.login_callback(parse_qs(url.query, keep_blank_values=True))
+                error = self.login_callback(parse_qs(url.query, keep_blank_values=True))
+                return self.redirect("/?login=" + error if error else "/studio/")
             target, verifier = s.login.begin()
             self.set_cookie(auth.LOGIN_COOKIE, verifier, auth.LOGIN_TTL)
             return self.redirect(target)

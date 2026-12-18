@@ -130,7 +130,14 @@ class ServerTests(unittest.TestCase):
         anon = {"Cookie": None}
         for url in ("/", "/index.html", "/home.html"):
             page = self.request(url, headers=anon)
-            self.assertIn(b'href="/auth/wechat/start"', page)
+            self.assertEqual(page.count(b'<button id="login"'), 1)
+            self.assertIn(b'id="loginPanel"', page)
+            self.assertIn(b'id="closeLogin"', page)
+            self.assertNotIn(b'/auth/wechat/start', page)
+            self.assertNotIn(b'<iframe', page)
+            self.assertNotIn('微信扫码登录'.encode(), page)
+            self.assertIn("frame-src 'self' https://open.weixin.qq.com;", self.response["Content-Security-Policy"])
+            self.assertEqual(self.response["X-Frame-Options"], "DENY")
             self.assertIn(b"/home.js", page)
             self.assertNotIn(b"/studio.js", page)
             self.assertNotIn("Set-Cookie", self.response)

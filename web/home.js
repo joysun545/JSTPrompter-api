@@ -2,7 +2,12 @@
 
 const byId = id => document.getElementById(id);
 const notice = byId('notice');
-const loginLinks = document.querySelectorAll('[data-login]');
+const login = byId('login');
+const panel = byId('loginPanel');
+const display = panel.closest('.screen');
+const slot = byId('qrSlot');
+const qrStatus = byId('qrStatus');
+const refresh = byId('refreshLogin');
 const messages = {
   expired: '登录已过期，请重新扫码。',
   cancelled: '已取消登录。',
@@ -13,7 +18,6 @@ const messages = {
 const result = new URLSearchParams(location.search).get('login');
 if (Object.prototype.hasOwnProperty.call(messages, result)) notice.textContent = messages[result];
 
-let configured;
 let sessionTag;
 let sessionVersion = 0;
 async function refreshSession() {
@@ -25,13 +29,13 @@ async function refreshSession() {
     if (version !== sessionVersion) return;
     const signedIn = session.authenticated === true;
     sessionTag = session.sessionTag;
-    configured = session.configured;
-    loginLinks.forEach(link => { link.hidden = signedIn; });
+    if (signedIn && !panel.hidden) return location.replace('/studio/');
+    login.hidden = signedIn;
     byId('studio').hidden = !signedIn;
     byId('logout').hidden = !signedIn;
     if (signedIn) notice.textContent = '';
   } catch {
-    // The ordinary login link works even if session information is unavailable.
+    // The login request checks the session independently.
   }
 }
 refreshSession();
@@ -42,14 +46,6 @@ window.addEventListener('storage', event => {
 window.addEventListener('pageshow', event => {
   if (event.persisted) refreshSession();
 });
-loginLinks.forEach(link => {
-  link.addEventListener('click', event => {
-    if (configured !== false) return;
-    event.preventDefault();
-    notice.textContent = messages.unavailable;
-  });
-});
-
 byId('logout').addEventListener('click', async () => {
   byId('logout').disabled = true;
   try {
@@ -116,3 +112,129 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) pause();
 });
 document.querySelector('.controls').hidden = false;
+
+// Mount the official QR widget only on request. Nothing outside the monitor is covered.
+let resumePreview = false;
+let attempt;
+function sizeWidget() {
+  const scale = Math.min(1, slot.clientWidth / 300, slot.clientHeight / 400);
+  slot.style.setProperty('--qr-scale', scale);
+}
+new ResizeObserver(sizeWidget).observe(slot);
+
+function resetWidget(message) {
+  if (attempt) {
+    attempt.controller.abort();
+    clearTimeout(attempt.expiry);
+    clearTimeout(attempt.loading);
+    attempt = null;
+  }
+  slot.replaceChildren();
+  qrStatus.textContent = message;
+  refresh.disabled = false;
+}
+
+async function postLogin(path, body, request) {
+  const response = await fetch('/auth/wechat/' + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body), signal: request.controller.signal,
+    cache: 'no-store', redirect: 'error',
+  });
+  if (response.status === 401) void refreshSession();
+  return response.json();
+}
+
+async function frameLoaded(frame, state, request) {
+  if (request !== attempt || !frame.isConnected) return;
+  let url;
+  try {
+    // A cross-origin WeChat document is intentionally unreadable. Only the
+    // return to our own inert bridge can supply a code for this challenge.
+    url = new URL(frame.contentWindow.location.href);
+  } catch {
+    clearTimeout(request.loading);
+    qrStatus.textContent = '';
+    frame.style.visibility = 'visible';
+    return;
+  }
+  if (url.href === 'about:blank') return;
+  if (url.origin !== location.origin || url.pathname !== '/auth/wechat/callback' ||
+      url.searchParams.get('embedded') !== '1' || url.searchParams.getAll('state').length !== 1 ||
+      url.searchParams.get('state') !== state) return resetWidget(messages.expired);
+
+  const codes = url.searchParams.getAll('code');
+  if (codes.length > 1) return resetWidget(messages.failed);
+  clearTimeout(request.loading);
+  clearTimeout(request.expiry);
+  slot.replaceChildren();
+  refresh.disabled = true;
+  qrStatus.textContent = '正在确认登录…';
+  request.loading = setTimeout(() => resetWidget(messages.failed), 15000);
+  try {
+    const code = url.searchParams.has('error') ? '' : (codes[0] || '');
+    const result = await postLogin('callback', {state, code}, request);
+    if (request !== attempt) return;
+    if (result.authenticated === true) return location.replace('/studio/');
+    resetWidget(messages[result.error] || messages.failed);
+  } catch {
+    if (request === attempt) resetWidget(messages.failed);
+  }
+}
+
+async function showCode() {
+  resetWidget('正在加载微信二维码…');
+  const request = {controller: new AbortController()};
+  attempt = request;
+  request.loading = setTimeout(() => resetWidget('二维码加载超时，请刷新重试。'), 15000);
+  try {
+    const result = await postLogin('qr', {}, request);
+    if (request !== attempt) return;
+    if (result.authenticated === true) return location.replace('/studio/');
+    if (result.error) return resetWidget(messages[result.error] || messages.failed);
+    const target = new URL(result.url);
+    const state = target.searchParams.get('state');
+    if (target.origin !== 'https://open.weixin.qq.com' || target.pathname !== '/connect/qrconnect' ||
+        !/^[a-f0-9]{48}$/.test(state)) return resetWidget(messages.failed);
+    const frame = document.createElement('iframe');
+    frame.title = '微信登录二维码';
+    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+    frame.setAttribute('scrolling', 'no');
+    frame.style.visibility = 'hidden';
+    frame.addEventListener('load', () => frameLoaded(frame, state, request));
+    frame.src = target.href;
+    request.expiry = setTimeout(() => resetWidget('二维码已过期，请刷新后重新扫码。'), result.expiresIn * 1000);
+    slot.append(frame);
+  } catch {
+    if (request === attempt) resetWidget('暂时无法加载二维码，请刷新重试。');
+  }
+}
+
+function closeLogin() {
+  resetWidget('');
+  panel.hidden = true;
+  display.classList.remove('signing-in');
+  byId('preview').inert = false;
+  login.setAttribute('aria-expanded', 'false');
+  login.focus({preventScroll: true});
+  if (resumePreview && !document.hidden) byId('play').click();
+}
+
+login.addEventListener('click', () => {
+  if (!panel.hidden) return closeLogin();
+  resumePreview = Boolean(timer);
+  pause();
+  notice.textContent = '';
+  byId('preview').inert = true;
+  display.classList.add('signing-in');
+  panel.hidden = false;
+  login.setAttribute('aria-expanded', 'true');
+  byId('closeLogin').focus({preventScroll: true});
+  panel.scrollIntoView({block: 'nearest', inline: 'nearest'});
+  sizeWidget();
+  void showCode();
+});
+byId('closeLogin').addEventListener('click', closeLogin);
+refresh.addEventListener('click', showCode);
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !panel.hidden) closeLogin();
+});

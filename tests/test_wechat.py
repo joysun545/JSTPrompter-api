@@ -58,10 +58,72 @@ class WeChatTests(unittest.TestCase):
             self.assertNotIn(self.secret.encode(), payload)
             self.assertEqual(response.headers["Cache-Control"], "no-store")
             self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
+            self.response = response.headers
             if status == 302:
                 self.assertEqual(payload, b"")
                 return response.headers["Location"], response.headers.get_all("Set-Cookie", [])
-            return json.loads(payload)
+            return json.loads(payload) if response.headers.get_content_type() == "application/json" else payload
+
+    def qr(self):
+        result = self.request("/auth/wechat/qr", body={})
+        self.assertEqual(result["expiresIn"], auth.LOGIN_TTL)
+        url = urlsplit(result["url"])
+        self.assertEqual((url.scheme, url.netloc, url.path),
+                         ("https", "open.weixin.qq.com", "/connect/qrconnect"))
+        params = parse_qs(url.query)
+        state, = params["state"]
+        self.assertRegex(state, "^[0-9a-f]{48}$")
+        self.assertEqual(params["appid"], [self.appid])
+        self.assertEqual(params["scope"], ["snsapi_login"])
+        self.assertEqual(params["redirect_uri"], [auth.CALLBACK + "?embedded=1"])
+        self.assertEqual(params["login_type"], ["jssdk"])
+        self.assertEqual(params["self_redirect"], ["true"])
+        cookie, = self.response.get_all("Set-Cookie")
+        self.assertRegex(cookie, "^__Host-jstp-login=[0-9a-f]{64}; Path=/; Max-Age=300; Secure; HttpOnly; SameSite=Lax$")
+        self.assertNotIn(cookie.split("=")[1].split(";")[0], result["url"])
+        return state, cookie.split(";")[0]
+
+    def test_embedded_callback_is_inert_until_parent_confirms(self):
+        state, cookie = self.qr()
+        query = "?embedded=1&state=" + state + "&code=one-time-code"
+        # Cross-site subframe navigation may omit the Lax cookie.
+        for header in ("", cookie):
+            html = self.request("/auth/wechat/callback" + query, header)
+            self.assertNotIn(b"one-time-code", html)
+            self.assertNotIn(state.encode(), html)
+            self.assertNotIn("Set-Cookie", self.response)
+            self.assertEqual(self.response["X-Frame-Options"], "SAMEORIGIN")
+            self.assertIn("frame-ancestors 'self'", self.response["Content-Security-Policy"])
+            self.assertIn("default-src 'none'", self.response["Content-Security-Policy"])
+            self.assertIn("sandbox allow-same-origin", self.response["Content-Security-Policy"])
+        self.upstream.assert_not_called()
+        body = {"code": "one-time-code", "state": state}
+        self.reply.read.return_value = b'{"openid":"one_person","access_token":"private"}'
+        self.assertEqual(self.request("/auth/wechat/callback", cookie, body=body), {"authenticated": True})
+        deleted, new = self.response.get_all("Set-Cookie")
+        self.assertIn("Max-Age=0", deleted)
+        self.assertTrue(new.startswith("__Host-jstp-session="))
+        self.assertIn(b"/studio.js", self.request("/studio/", new.split(";")[0]))
+        self.assertEqual(self.response["X-Frame-Options"], "DENY")
+        self.assertIn("frame-src 'none'", self.response["Content-Security-Policy"])
+        self.assertEqual(self.request("/auth/wechat/callback", cookie, body=body), {"error": "expired"})
+        self.upstream.assert_called_once()
+
+    def test_embedded_login_requires_same_origin_and_current_verifier(self):
+        for origin in (None, "https://open.weixin.qq.com", "https://www.joysundigitech.com"):
+            for path in ("/auth/wechat/qr", "/auth/wechat/callback"):
+                self.request(path, body={}, origin=origin, status=403)
+        old, _ = self.qr()
+        state, cookie = self.qr()
+        self.assertNotEqual(old, state)
+        complete = "/auth/wechat/callback"
+        for challenge, header in ((old, cookie), (state, ""), (state, cookie + "; " + cookie)):
+            result = self.request(complete, header, body={"state": challenge, "code": "mock-code"})
+            self.assertEqual(result, {"error": "expired"})
+        self.request(complete, cookie, body={"state": [state], "code": ["a", "b"]}, status=400)
+        self.assertEqual(self.request(complete, cookie, body={"state": state}), {"error": "cancelled"})
+        self.assertEqual(self.request(complete, cookie, body={"state": state, "code": "again"}), {"error": "expired"})
+        self.upstream.assert_not_called()
 
     def begin(self):
         location, cookies = self.request("/auth/wechat/start?next=https://invalid.example/", status=302)
@@ -181,4 +243,5 @@ class WeChatTests(unittest.TestCase):
         self.assertFalse(self.request("/api/session")["configured"])
         for path in ("/auth/wechat/start", "/auth/wechat/callback?state=no&code=bad"):
             self.assertEqual(self.request(path, status=302), ("/?login=unavailable", []))
+        self.assertEqual(self.request("/auth/wechat/qr", status=503, body={}), {"error": "unavailable"})
         self.upstream.assert_not_called()

@@ -522,8 +522,11 @@ def check_stream(instance, jar_dir=None):
 
 def check_login(appid):
     status, body = request(HOST, "/")
-    require(status == 200 and 'href="/auth/wechat/start"' in body and "/home.js" in body,
-            "提词器首页或微信登录入口检查失败。")
+    entries = re.findall(r"""<(?:button|a)\b[^>]*\s(?:id=["']login["']|data-login(?=[\s=>]))[^>]*>""", body)
+    require(status == 200 and len(entries) == 1 and entries[0].startswith("<button")
+            and body.count('id="login"') == 1 and body.count('id="loginPanel"') == 1
+            and "/home.js" in body and "/auth/wechat/start" not in body,
+            "提词器首页登录按钮或内嵌二维码区域检查失败。")
     status, destination = request(HOST, "/studio/", redirect=True)
     require(status == 302 and destination == ORIGIN + "/", "匿名工作台访问未返回首页。")
     for uri in ("/api/videos", "/api/scripts", "/api/diagnostics/latest", "/api/speech/prepare"):
@@ -532,16 +535,24 @@ def check_login(appid):
     if not appid:
         print("注意：待开通模式。仅首页可用，外部用户暂时无法登录。")
         return
-    status, destination = request(HOST, "/auth/wechat/start", redirect=True)
-    url = urlsplit(destination)
-    query = parse_qs(url.query)
-    require(status == 302 and (url.scheme, url.netloc, url.path) ==
+    status, body = request(HOST, "/auth/wechat/qr", data={})
+    require(status == 200, f"微信扫码登录二维码接口 HTTP {status}。")
+    try:
+        reply = json.loads(body)
+        url = urlsplit(reply["url"] if isinstance(reply, dict) and isinstance(reply.get("url"), str) else "")
+    except ValueError:
+        raise RuntimeError("微信扫码登录二维码响应无效。") from None
+    query = parse_qs(url.query, keep_blank_values=True)
+    state = query.get("state", [])
+    require((url.scheme, url.netloc, url.path) ==
             ("https", "open.weixin.qq.com", "/connect/qrconnect") and
             query.get("appid") == [appid] and query.get("scope") == ["snsapi_login"] and
             query.get("response_type") == ["code"] and
-            query.get("redirect_uri") == [ORIGIN + "/auth/wechat/callback"] and query.get("state"),
-            "微信扫码登录跳转或回调地址不符合预期。")
-    print("PASS 微信网站应用扫码跳转及回调地址检查通过，请用手机完成实际扫码确认。")
+            query.get("login_type") == ["jssdk"] and query.get("self_redirect") == ["true"] and
+            query.get("redirect_uri") == [ORIGIN + "/auth/wechat/callback?embedded=1"] and
+            len(state) == 1 and re.fullmatch("[0-9a-f]{48}", state[0]),
+            "微信扫码登录二维码地址或内嵌回调参数不符合预期。")
+    print("PASS 首页登录按钮、内嵌二维码地址及回调参数检查通过，请用手机完成实际扫码确认。")
 
 
 def verify(before, *, allow_unconfigured=False):
